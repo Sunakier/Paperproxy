@@ -30,3 +30,20 @@ func TestIPPolicyValidationRequiresGeoIPDatabase(t *testing.T) {
 		t.Fatal("country policy without database was accepted")
 	}
 }
+
+func TestIPPolicyMatcherAllowAndBlock(t *testing.T) {
+	allow, err := NewIPPolicyMatcher(IPPolicy{Mode: AllowMode, Allow: []string{"203.0.113.0/24"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !allow.Allow("203.0.113.7") || allow.Allow("198.51.100.7") {
+		t.Fatal("unexpected allow policy result")
+	}
+	block, err := NewIPPolicyMatcher(IPPolicy{Mode: BlockMode, Block: []string{"198.51.100.0/24"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if block.Allow("198.51.100.7") || !block.Allow("203.0.113.7") {
+		t.Fatal("unexpected block policy result")
+	}
+}

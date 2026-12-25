@@ -185,16 +185,26 @@ func (m *IPPolicyMatcher) Allow(item string) bool {
 	country := m.country(address)
 	allowCountry := country != "" && hasCountry(m.allowCountries, country)
 	blockCountry := country != "" && hasCountry(m.blockCountries, country)
+	allowMatch := allowIP || allowCountry
+	blockMatch := blockIP || blockCountry
+	if m.policy.Match == MatchAll {
+		if len(m.policy.Allow) > 0 || len(m.allowCountries) > 0 {
+			allowMatch = (len(m.policy.Allow) == 0 || allowIP) && (len(m.allowCountries) == 0 || allowCountry)
+		}
+		if len(m.policy.Block) > 0 || len(m.blockCountries) > 0 {
+			blockMatch = (len(m.policy.Block) == 0 || blockIP) && (len(m.blockCountries) == 0 || blockCountry)
+		}
+	}
 	if m.policy.Mode == AllowMode {
-		return (allowIP || allowCountry) && !blockIP && !blockCountry
+		return allowMatch && !blockMatch
 	}
 	if m.policy.Mode == BlockMode {
-		return !blockIP && !blockCountry
+		return !blockMatch
 	}
 	if len(m.policy.Allow) > 0 || len(m.allowCountries) > 0 {
-		return (allowIP || allowCountry) && !blockIP && !blockCountry
+		return allowMatch && !blockMatch
 	}
-	return !blockIP && !blockCountry
+	return !blockMatch
 }
 
 func (m *IPPolicyMatcher) country(address netip.Addr) string {
