@@ -14,6 +14,8 @@ type testByteTracker struct {
 
 func (t *testByteTracker) AddUpload(n int64)   { t.upload.Add(n) }
 func (t *testByteTracker) AddDownload(n int64) { t.download.Add(n) }
+func (t *testByteTracker) AddUploadPacket()    {}
+func (t *testByteTracker) AddDownloadPacket()  {}
 
 func TestCopyConn(t *testing.T) {
 	aa, ab := net.Pipe()

@@ -23,27 +23,31 @@ type ConnectionInfo struct {
 }
 
 type ConnectionSnapshot struct {
-	ID         string    `json:"id"`
-	Service    string    `json:"service"`
-	RemoteAddr string    `json:"remoteAddr"`
-	Username   string    `json:"username,omitempty"`
-	UUID       string    `json:"uuid,omitempty"`
-	StartedAt  time.Time `json:"startedAt"`
-	BytesUp    int64     `json:"bytesUp"`
-	BytesDown  int64     `json:"bytesDown"`
+	ID          string    `json:"id"`
+	Service     string    `json:"service"`
+	RemoteAddr  string    `json:"remoteAddr"`
+	Username    string    `json:"username,omitempty"`
+	UUID        string    `json:"uuid,omitempty"`
+	StartedAt   time.Time `json:"startedAt"`
+	BytesUp     int64     `json:"bytesUp"`
+	BytesDown   int64     `json:"bytesDown"`
+	PacketsUp   uint64    `json:"packetsUp"`
+	PacketsDown uint64    `json:"packetsDown"`
 }
 
 type Record struct {
-	ID         string    `json:"id"`
-	Service    string    `json:"service"`
-	RemoteAddr string    `json:"remoteAddr"`
-	Username   string    `json:"username,omitempty"`
-	UUID       string    `json:"uuid,omitempty"`
-	StartedAt  time.Time `json:"startedAt"`
-	EndedAt    time.Time `json:"endedAt"`
-	DurationMS int64     `json:"durationMs"`
-	BytesUp    int64     `json:"bytesUp"`
-	BytesDown  int64     `json:"bytesDown"`
+	ID          string    `json:"id"`
+	Service     string    `json:"service"`
+	RemoteAddr  string    `json:"remoteAddr"`
+	Username    string    `json:"username,omitempty"`
+	UUID        string    `json:"uuid,omitempty"`
+	StartedAt   time.Time `json:"startedAt"`
+	EndedAt     time.Time `json:"endedAt"`
+	DurationMS  int64     `json:"durationMs"`
+	BytesUp     int64     `json:"bytesUp"`
+	BytesDown   int64     `json:"bytesDown"`
+	PacketsUp   uint64    `json:"packetsUp"`
+	PacketsDown uint64    `json:"packetsDown"`
 }
 
 type Snapshot struct {
@@ -52,6 +56,8 @@ type Snapshot struct {
 	TotalConnections  uint64               `json:"totalConnections"`
 	TotalBytesUp      int64                `json:"totalBytesUp"`
 	TotalBytesDown    int64                `json:"totalBytesDown"`
+	TotalPacketsUp    uint64               `json:"totalPacketsUp"`
+	TotalPacketsDown  uint64               `json:"totalPacketsDown"`
 	Active            []ConnectionSnapshot `json:"active"`
 	Recent            []Record             `json:"recent"`
 }
@@ -59,13 +65,15 @@ type Snapshot struct {
 // Tracker is attached to one inbound connection. It is safe to update from
 // both relay goroutines.
 type Tracker struct {
-	info       ConnectionInfo
-	identityMu sync.RWMutex
-	username   string
-	uuid       string
-	upload     atomic.Int64
-	download   atomic.Int64
-	ended      atomic.Bool
+	info        ConnectionInfo
+	identityMu  sync.RWMutex
+	username    string
+	uuid        string
+	upload      atomic.Int64
+	download    atomic.Int64
+	packetsUp   atomic.Uint64
+	packetsDown atomic.Uint64
+	ended       atomic.Bool
 }
 
 func (t *Tracker) AddUpload(n int64) {
@@ -77,6 +85,18 @@ func (t *Tracker) AddUpload(n int64) {
 func (t *Tracker) AddDownload(n int64) {
 	if t != nil && n > 0 {
 		t.download.Add(n)
+	}
+}
+
+func (t *Tracker) AddUploadPacket() {
+	if t != nil {
+		t.packetsUp.Add(1)
+	}
+}
+
+func (t *Tracker) AddDownloadPacket() {
+	if t != nil {
+		t.packetsDown.Add(1)
 	}
 }
 
@@ -104,27 +124,31 @@ func (t *Tracker) snapshot() ConnectionSnapshot {
 	username, uuid, remoteAddr := t.username, t.uuid, t.info.RemoteAddr
 	t.identityMu.RUnlock()
 	return ConnectionSnapshot{
-		ID:         t.info.ID,
-		Service:    t.info.Service,
-		RemoteAddr: remoteAddr,
-		Username:   username,
-		UUID:       uuid,
-		StartedAt:  t.info.StartedAt,
-		BytesUp:    t.upload.Load(),
-		BytesDown:  t.download.Load(),
+		ID:          t.info.ID,
+		Service:     t.info.Service,
+		RemoteAddr:  remoteAddr,
+		Username:    username,
+		UUID:        uuid,
+		StartedAt:   t.info.StartedAt,
+		BytesUp:     t.upload.Load(),
+		BytesDown:   t.download.Load(),
+		PacketsUp:   t.packetsUp.Load(),
+		PacketsDown: t.packetsDown.Load(),
 	}
 }
 
 type Collector struct {
-	mu            sync.RWMutex
-	active        map[string]*Tracker
-	recent        []Record
-	recordFile    *os.File
-	recordPath    string
-	sequence      atomic.Uint64
-	total         atomic.Uint64
-	totalUpload   atomic.Int64
-	totalDownload atomic.Int64
+	mu               sync.RWMutex
+	active           map[string]*Tracker
+	recent           []Record
+	recordFile       *os.File
+	recordPath       string
+	sequence         atomic.Uint64
+	total            atomic.Uint64
+	totalUpload      atomic.Int64
+	totalDownload    atomic.Int64
+	totalPacketsUp   atomic.Uint64
+	totalPacketsDown atomic.Uint64
 }
 
 func NewCollector() *Collector {
@@ -180,6 +204,8 @@ func (c *Collector) loadRecordsLocked(path string) error {
 			c.total.Add(1)
 			c.totalUpload.Add(record.BytesUp)
 			c.totalDownload.Add(record.BytesDown)
+			c.totalPacketsUp.Add(record.PacketsUp)
+			c.totalPacketsDown.Add(record.PacketsDown)
 			c.recent = append(c.recent, record)
 			if len(c.recent) > recentRecordLimit {
 				c.recent = c.recent[len(c.recent)-recentRecordLimit:]
@@ -227,6 +253,8 @@ func (c *Collector) End(tracker *Tracker) {
 	}
 	c.totalUpload.Add(record.BytesUp)
 	c.totalDownload.Add(record.BytesDown)
+	c.totalPacketsUp.Add(record.PacketsUp)
+	c.totalPacketsDown.Add(record.PacketsDown)
 	c.mu.Lock()
 	if current, ok := c.active[record.ID]; ok && current == tracker {
 		delete(c.active, record.ID)
@@ -250,11 +278,14 @@ func (c *Collector) Snapshot() Snapshot {
 	c.mu.RLock()
 	active := make([]ConnectionSnapshot, 0, len(c.active))
 	activeUpload, activeDownload := int64(0), int64(0)
+	activePacketsUp, activePacketsDown := uint64(0), uint64(0)
 	for _, tracker := range c.active {
 		connection := tracker.snapshot()
 		active = append(active, connection)
 		activeUpload += connection.BytesUp
 		activeDownload += connection.BytesDown
+		activePacketsUp += connection.PacketsUp
+		activePacketsDown += connection.PacketsDown
 	}
 	recent := make([]Record, len(c.recent))
 	copy(recent, c.recent)
@@ -265,6 +296,8 @@ func (c *Collector) Snapshot() Snapshot {
 		TotalConnections:  c.total.Load(),
 		TotalBytesUp:      c.totalUpload.Load() + activeUpload,
 		TotalBytesDown:    c.totalDownload.Load() + activeDownload,
+		TotalPacketsUp:    c.totalPacketsUp.Load() + activePacketsUp,
+		TotalPacketsDown:  c.totalPacketsDown.Load() + activePacketsDown,
 		Active:            active,
 		Recent:            recent,
 	}

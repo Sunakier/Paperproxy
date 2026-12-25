@@ -114,8 +114,8 @@ Enable the panel in `ZBProxy.json`. Tokens must contain at least 16 bytes. Bindi
 }
 ```
 
-The dashboard shows active connections, cumulative upload and download traffic, a live connection
-chart, and recent records. Users can be created, disabled, and deleted without restarting the
+The dashboard shows active connections, cumulative upload and download traffic, relay packet counts,
+a live connection chart, connection durations, and recent records. Users can be created, disabled, and deleted without restarting the
 proxy. Each user receives a management ID and UUID in `DataDir/users.json`. Enabled users are
 mirrored to the managed `users` allowlist, which can be used with `NameAccess.ListTags: ["users"]`.
 For Docker access from the host, set `Listen` to `0.0.0.0:8080` and expose it only through a

@@ -28,6 +28,8 @@ func CopyConnWithBuffer(remote net.Conn, local net.Conn, bufferSize int) error {
 type ByteTracker interface {
 	AddUpload(int64)
 	AddDownload(int64)
+	AddUploadPacket()
+	AddDownloadPacket()
 }
 
 // CopyConnWithBufferAndTracker is CopyConnWithBuffer with directional byte
@@ -88,6 +90,13 @@ func copyBuffer(destination io.Writer, source io.Reader, buffer *buf.Buffer, tra
 			}
 			written, err = cachedConn.cache.WriteTo(destination)
 			if tracker != nil {
+				if written > 0 {
+					if upload {
+						tracker.AddUploadPacket()
+					} else {
+						tracker.AddDownloadPacket()
+					}
+				}
 				if upload {
 					tracker.AddUpload(written)
 				} else {
@@ -109,6 +118,13 @@ func copyBuffer(destination io.Writer, source io.Reader, buffer *buf.Buffer, tra
 				_written, err = io.Copy(destinationTCPConn, typedSource)
 				written += _written
 				if tracker != nil {
+					if _written > 0 {
+						if upload {
+							tracker.AddUploadPacket()
+						} else {
+							tracker.AddDownloadPacket()
+						}
+					}
 					if upload {
 						tracker.AddUpload(_written)
 					} else {
@@ -136,6 +152,13 @@ func copyBuffer(destination io.Writer, source io.Reader, buffer *buf.Buffer, tra
 			nWrite, errWrite = buffer.WriteTo(destination)
 			written += nWrite
 			if tracker != nil {
+				if nWrite > 0 {
+					if upload {
+						tracker.AddUploadPacket()
+					} else {
+						tracker.AddDownloadPacket()
+					}
+				}
 				if upload {
 					tracker.AddUpload(nWrite)
 				} else {
