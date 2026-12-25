@@ -271,14 +271,14 @@ func (i *Instance) Start() error {
 		}
 		newService := service.NewService(i.logger, serviceConfig, i.statistics)
 		newService.UpdateRouter(i.router)
-		err = newService.Start(i.ctx)
-		if err != nil {
-			return common.Cause("start service ["+serviceConfig.Name+"]: ", err)
-		}
 		if policy := i.managedIPPolicySnapshot(); policy != nil {
 			if err = newService.SetIPPolicy(*policy); err != nil {
 				return common.Cause("apply IP policy to service ["+serviceConfig.Name+"]: ", err)
 			}
+		}
+		err = newService.Start(i.ctx)
+		if err != nil {
+			return common.Cause("start service ["+serviceConfig.Name+"]: ", err)
 		}
 		i.serviceMap[serviceConfig.Name] = newService
 	}
@@ -378,14 +378,14 @@ func (i *Instance) updateConfigLocked() error {
 		} else {
 			newService := service.NewService(i.logger, serviceConfig, i.statistics)
 			newService.UpdateRouter(i.router)
-			err = newService.Start(i.ctx)
-			if err != nil {
-				return common.Cause("initialize service ["+serviceConfig.Name+"]: ", err)
-			}
 			if policy := i.managedIPPolicySnapshot(); policy != nil {
 				if err = newService.SetIPPolicy(*policy); err != nil {
 					return common.Cause("apply IP policy to service ["+serviceConfig.Name+"]: ", err)
 				}
+			}
+			err = newService.Start(i.ctx)
+			if err != nil {
+				return common.Cause("initialize service ["+serviceConfig.Name+"]: ", err)
 			}
 			newServiceMap[serviceConfig.Name] = newService
 		}
