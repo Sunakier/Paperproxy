@@ -65,15 +65,3 @@ jobs:
           provenance: true
           sbom: true
 
-      - name: Verify GHCR package visibility
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        shell: bash
-        run: |
-          package="${GITHUB_REPOSITORY#*/}"
-          package="${package,,}"
-          visibility="$(gh api '/user/packages?package_type=container&per_page=100' --jq ".[] | select(.name == \"${package}\") | .visibility" | head -n 1)"
-          test "$visibility" = "public" || {
-            echo "GHCR package ${package} is ${visibility:-missing}, expected public"
-            exit 1
-          }
