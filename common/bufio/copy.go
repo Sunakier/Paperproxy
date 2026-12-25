@@ -12,14 +12,40 @@ import (
 )
 
 func CopyConn(remote net.Conn, local net.Conn) error {
+	return CopyConnWithBuffer(remote, local, 0)
+}
+
+// CopyConnWithBuffer relays both directions. bufferSize is used by the
+// userspace path on platforms without TCP zero-copy. A zero value uses the
+// conservative default.
+func CopyConnWithBuffer(remote net.Conn, local net.Conn, bufferSize int) error {
+	return CopyConnWithBufferAndTracker(remote, local, bufferSize, nil)
+}
+
+// ByteTracker receives bytes sent from the local side to the remote side and
+// vice versa. It is deliberately a small interface so the relay package does
+// not depend on the statistics implementation.
+type ByteTracker interface {
+	AddUpload(int64)
+	AddDownload(int64)
+}
+
+// CopyConnWithBufferAndTracker is CopyConnWithBuffer with directional byte
+// accounting for the administration panel.
+func CopyConnWithBufferAndTracker(remote net.Conn, local net.Conn, bufferSize int, tracker ByteTracker) error {
+	bufferSize = normalizeBufferSize(bufferSize)
 	done := make(chan struct{})
 	var errLocal, errRemote error
 	go func() {
-		_, errRemote = CopyBuffer(local, remote, nil)
+		buffer := buf.NewSize(bufferSize)
+		_, errRemote = copyBuffer(local, remote, buffer, tracker, false)
+		buffer.Release()
 		local.Close()
 		close(done)
 	}()
-	_, errLocal = CopyBuffer(remote, local, nil)
+	buffer := buf.NewSize(bufferSize)
+	_, errLocal = copyBuffer(remote, local, buffer, tracker, true)
+	buffer.Release()
 	remote.Close()
 	<-done
 	if errLocal != nil || errRemote != nil {
@@ -28,11 +54,30 @@ func CopyConn(remote net.Conn, local net.Conn) error {
 	return nil
 }
 
+const (
+	defaultRelayBufferSize = 16 * 1024
+	maxRelayBufferSize     = 4 * 1024 * 1024
+)
+
+func normalizeBufferSize(size int) int {
+	if size <= 0 {
+		return defaultRelayBufferSize
+	}
+	if size > maxRelayBufferSize {
+		return maxRelayBufferSize
+	}
+	return size
+}
+
 func Copy(destination io.Writer, source io.Reader) (written int64, err error) {
 	return CopyBuffer(destination, source, nil)
 }
 
 func CopyBuffer(destination io.Writer, source io.Reader, buffer *buf.Buffer) (written int64, err error) {
+	return copyBuffer(destination, source, buffer, nil, false)
+}
+
+func copyBuffer(destination io.Writer, source io.Reader, buffer *buf.Buffer, tracker ByteTracker, upload bool) (written int64, err error) {
 	for {
 		destination, source = common.UnwrapWriter(destination), common.UnwrapReader(source)
 		if cachedConn, isSourceCachedConn := source.(*CachedConn); isSourceCachedConn {
@@ -42,6 +87,13 @@ func CopyBuffer(destination io.Writer, source io.Reader, buffer *buf.Buffer) (wr
 				continue
 			}
 			written, err = cachedConn.cache.WriteTo(destination)
+			if tracker != nil {
+				if upload {
+					tracker.AddUpload(written)
+				} else {
+					tracker.AddDownload(written)
+				}
+			}
 			if err != nil {
 				return
 			}
@@ -56,6 +108,13 @@ func CopyBuffer(destination io.Writer, source io.Reader, buffer *buf.Buffer) (wr
 				var _written int64
 				_written, err = io.Copy(destinationTCPConn, typedSource)
 				written += _written
+				if tracker != nil {
+					if upload {
+						tracker.AddUpload(_written)
+					} else {
+						tracker.AddDownload(_written)
+					}
+				}
 				switch common.Unwrap(err) {
 				case io.EOF, net.ErrClosed:
 					err = nil
@@ -76,6 +135,13 @@ func CopyBuffer(destination io.Writer, source io.Reader, buffer *buf.Buffer) (wr
 		if nRead > 0 {
 			nWrite, errWrite = buffer.WriteTo(destination)
 			written += nWrite
+			if tracker != nil {
+				if upload {
+					tracker.AddUpload(nWrite)
+				} else {
+					tracker.AddDownload(nWrite)
+				}
+			}
 			if errWrite != nil {
 				return written, errWrite
 			}

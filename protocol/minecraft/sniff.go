@@ -28,7 +28,7 @@ func SniffClientHandshake(conn bufio.PeekConn, metadata *adapter.Metadata) error
 	if err != nil {
 		return common.Cause("read packet size: ", err)
 	}
-	if packetSize > 264 { // maximum possible size of this kind of packet
+	if packetSize > 4096 { // allow modern hostnames and Forge suffixes
 		return ErrBadPacket
 	}
 	conn.SetReadDeadline(time.Now().Add(10 * time.Second))
@@ -117,9 +117,9 @@ func SniffClientHandshake(conn bufio.PeekConn, metadata *adapter.Metadata) error
 		if err != nil {
 			return common.Cause("read player name: ", err)
 		}
-		if metadata.Minecraft.ProtocolVersion >= 764 { // 1.20.2
-			if buffer.Len() == 16 { // UUID exists
-				copy(metadata.Minecraft.UUID[:], buffer.Bytes())
+		if metadata.Minecraft.ProtocolVersion >= 764 { // 1.20.2 and newer
+			if buffer.Len() >= 16 { // modern Login Start always carries the UUID
+				copy(metadata.Minecraft.UUID[:], buffer.Bytes()[:16])
 			}
 		} else if metadata.Minecraft.ProtocolVersion >= 761 { // 1.19.3
 			var hasUUID byte

@@ -41,6 +41,7 @@ type Outbound struct {
 
 	hostnameAccessLists []set.StringSet
 	nameAccessLists     []set.StringSet
+	uuidAccessLists     []set.StringSet
 	onlineCount         atomic.Int32
 }
 
@@ -69,6 +70,15 @@ func (o *Outbound) Name() (name string) {
 	return
 }
 
+func (o *Outbound) RelayBufferSize() int {
+	o.access.RLock()
+	defer o.access.RUnlock()
+	if o.config == nil {
+		return 0
+	}
+	return o.config.RelayBufferSize
+}
+
 func (o *Outbound) PostInitialize(router adapter.Router, provider adapter.RouteResourceProvider) error {
 	var err error
 	if o.config.Minecraft.HostnameAccess.Mode != access.DefaultMode {
@@ -79,6 +89,12 @@ func (o *Outbound) PostInitialize(router adapter.Router, provider adapter.RouteR
 	}
 	if o.config.Minecraft.NameAccess.Mode != access.DefaultMode {
 		o.nameAccessLists, err = provider.FindListsByTag(o.config.Minecraft.NameAccess.ListTags)
+		if err != nil {
+			return common.Cause("load access control lists: ", err)
+		}
+	}
+	if o.config.Minecraft.UUIDAccess.Mode != access.DefaultMode {
+		o.uuidAccessLists, err = provider.FindListsByTag(o.config.Minecraft.UUIDAccess.ListTags)
 		if err != nil {
 			return common.Cause("load access control lists: ", err)
 		}
@@ -185,6 +201,7 @@ func (o *Outbound) Reload(options adapter.OutboundReloadOptions) error {
 	o.config = options.Config
 	o.hostnameAccessLists = nil
 	o.nameAccessLists = nil
+	o.uuidAccessLists = nil
 	return o.PostInitialize(o.router, &options)
 }
 
@@ -202,6 +219,12 @@ func (o *Outbound) connectServer(ctx context.Context, metadata *adapter.Metadata
 	conn, err := adapter.DialContextWithMetadata(o.dialer, ctx, "tcp", destinationAddress, metadata)
 	if err != nil {
 		return nil, err
+	}
+	if o.config.SocketOptions != nil {
+		if err = network.SetTCPNoDelay(conn, o.config.SocketOptions.TCPNoDelay); err != nil {
+			conn.Close()
+			return nil, err
+		}
 	}
 	if o.config.ProxyProtocolVersion != proxyprotocol.VersionUnspecified {
 		var localAddress netip.AddrPort
@@ -235,10 +258,8 @@ func (o *Outbound) InjectConnection(ctx context.Context, conn *bufio.CachedConn,
 
 	if o.config.Minecraft.HostnameAccess.Mode != access.DefaultMode {
 		hostnameClean := metadata.Minecraft.CleanOriginDestination()
-		if o.config.Minecraft.HostnameAccess.LowerCase {
-			hostnameClean = strings.ToLower(hostnameClean)
-		}
-		if !access.Check(o.hostnameAccessLists, o.config.Minecraft.HostnameAccess.Mode, hostnameClean) {
+		if !access.CheckWithOptions(o.hostnameAccessLists, o.config.Minecraft.HostnameAccess.Mode, hostnameClean,
+			o.config.Minecraft.HostnameAccess.LowerCase, o.config.Minecraft.HostnameAccess.Match) {
 			err := common.Cause("hostname "+o.config.Minecraft.HostnameAccess.Mode+
 				" mode, request="+url.QueryEscape(hostnameClean)+": ", access.ErrRejected)
 			o.access.RUnlock()
@@ -309,7 +330,7 @@ func (o *Outbound) InjectConnection(ctx context.Context, conn *bufio.CachedConn,
 				return common.Cause("request remote MOTD: ", err)
 			}
 			o.access.RUnlock()
-			return bufio.CopyConn(remoteConn, conn)
+			return bufio.CopyConnWithBufferAndTracker(remoteConn, conn, relayBufferSize(metadata.RelayBufferSize, o.config.RelayBufferSize), metadata.Stats)
 		} else {
 			motd := generateMOTD(metadata.Minecraft.ProtocolVersion, o.config, &o.onlineCount)
 			buffer := buf.New()
@@ -359,15 +380,39 @@ func (o *Outbound) InjectConnection(ctx context.Context, conn *bufio.CachedConn,
 			return nil
 		}
 
-	case mcprotocol.IntentLogin:
+	case mcprotocol.IntentLogin, mcprotocol.IntentTransfer:
 		buffer := buf.New()
 		buffer.Reset(mcprotocol.MaxVarIntLen)
+		metadata.UpdateStatsIdentity()
+		if o.config.Minecraft.UUIDAccess.Mode != access.DefaultMode &&
+			!access.CheckWithOptions(o.uuidAccessLists, o.config.Minecraft.UUIDAccess.Mode,
+				metadata.Minecraft.UUIDString(), false, o.config.Minecraft.UUIDAccess.Match) {
+			msg, err := generateKickMessage(o.config, metadata.Minecraft.PlayerName).MarshalJSON()
+			if err != nil {
+				o.access.RUnlock()
+				buffer.Release()
+				return common.Cause("generate UUID access kick message: ", err)
+			}
+			buffer.WriteByte(0)
+			mcprotocol.VarInt(len(msg)).WriteToBuffer(buffer)
+			err = mcprotocol.Conn{Writer: common.UnwrapWriter(conn)}.WriteVectorizedPacket(buffer, msg)
+			if err != nil {
+				o.access.RUnlock()
+				buffer.Release()
+				return common.Cause("send UUID access kick packet: ", err)
+			}
+			o.logger.Warn().Str("id", metadata.ConnectionID).Str("outbound", o.config.Name).
+				Str("player", metadata.Minecraft.PlayerName).Str("uuid", metadata.Minecraft.UUIDString()).
+				Msg("Kicked by UUID access control")
+			o.access.RUnlock()
+			conn.Conn.(*net.TCPConn).SetLinger(10)
+			buffer.Release()
+			return nil
+		}
 		if o.config.Minecraft.NameAccess.Mode != access.DefaultMode {
 			name := metadata.Minecraft.PlayerName
-			if o.config.Minecraft.NameAccess.LowerCase {
-				name = strings.ToLower(metadata.Minecraft.PlayerName)
-			}
-			if !access.Check(o.nameAccessLists, o.config.Minecraft.NameAccess.Mode, name) {
+			if !access.CheckWithOptions(o.nameAccessLists, o.config.Minecraft.NameAccess.Mode, name,
+				o.config.Minecraft.NameAccess.LowerCase, o.config.Minecraft.NameAccess.Match) {
 				msg, err := generateKickMessage(o.config, metadata.Minecraft.PlayerName).MarshalJSON()
 				if err != nil { // almost impossible
 					o.access.RUnlock()
@@ -441,7 +486,7 @@ func (o *Outbound) InjectConnection(ctx context.Context, conn *bufio.CachedConn,
 		mcprotocol.VarInt(metadata.Minecraft.ProtocolVersion).WriteToBuffer(buffer)
 		mcprotocol.WriteString(buffer, hostname)
 		binary.BigEndian.PutUint16(buffer.Extend(2), port)
-		buffer.WriteByte(mcprotocol.IntentLogin)
+		buffer.WriteByte(byte(metadata.Minecraft.NextState))
 		mcprotocol.AppendPacketLength(buffer, buffer.Len())
 		// write handshake and login packet
 		cache := conn.Cache()
@@ -458,20 +503,21 @@ func (o *Outbound) InjectConnection(ctx context.Context, conn *bufio.CachedConn,
 			Str("player", metadata.Minecraft.PlayerName).Msg("Created Minecraft connection")
 		o.access.RUnlock()
 		o.onlineCount.Add(1)
-		err = bufio.CopyConn(serverConn, conn)
+		err = bufio.CopyConnWithBufferAndTracker(serverConn, conn, relayBufferSize(metadata.RelayBufferSize, o.config.RelayBufferSize), metadata.Stats)
 		o.onlineCount.Add(-1)
 		return err
-
-	case mcprotocol.IntentTransfer:
-		// TODO: Minecraft transfer support
-		o.access.RUnlock()
-		conn.Conn.(*net.TCPConn).SetLinger(0)
-		return conn.Close()
 
 	default:
 		o.access.RUnlock()
 		return fmt.Errorf("unknown intent: %d", metadata.Minecraft.NextState)
 	}
+}
+
+func relayBufferSize(serviceSize, outboundSize int) int {
+	if serviceSize > 0 {
+		return serviceSize
+	}
+	return outboundSize
 }
 
 func (o *Outbound) DialContext(context.Context, string, string) (net.Conn, error) {

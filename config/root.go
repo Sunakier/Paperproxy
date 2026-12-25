@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/layou233/zbproxy/v3/common"
@@ -21,6 +22,7 @@ type _Root struct {
 	Router    Router
 	Outbounds []*Outbound
 	Lists     map[string]set.StringSet
+	WebUI     WebUI
 }
 
 type Root struct {
@@ -29,6 +31,7 @@ type Root struct {
 	Router    Router
 	Outbounds []*Outbound
 	Lists     map[string]set.StringSet
+	WebUI     WebUI
 
 	ctx           context.Context
 	logger        *log.Logger
@@ -36,6 +39,23 @@ type Root struct {
 	watcher       *fsnotify.Watcher
 	reloadChan    chan struct{}
 	updateHandler func()
+}
+
+func (r *_Root) validate() error {
+	if err := r.WebUI.Validate(); err != nil {
+		return err
+	}
+	for _, service := range r.Services {
+		if err := service.Validate(); err != nil {
+			return err
+		}
+	}
+	for _, outbound := range r.Outbounds {
+		if err := outbound.Validate(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (r *Root) WatcherEnabled() bool {
@@ -102,12 +122,17 @@ func (r *Root) reloadEventLoop() {
 			r.logger.Error().Err(err).Msg("Error when loading content from file")
 			continue
 		}
+		if err = rawConfig.validate(); err != nil {
+			r.logger.Error().Err(err).Msg("Error when validating reloaded config")
+			continue
+		}
 
 		r.Log = rawConfig.Log
 		r.Services = rawConfig.Services
 		r.Router = rawConfig.Router
 		r.Outbounds = rawConfig.Outbounds
 		r.Lists = rawConfig.Lists
+		r.WebUI = rawConfig.WebUI
 
 		if r.updateHandler != nil {
 			r.updateHandler()
@@ -182,10 +207,16 @@ func LoadConfigFromFile(ctx context.Context, filePath string, watch bool, logger
 				Lists: map[string]set.StringSet{},
 			}
 			var file *os.File
-			file, err = os.Create("ZBProxy.json")
+			if dir := filepath.Dir(filePath); dir != "." {
+				if err = os.MkdirAll(dir, 0755); err != nil {
+					return nil, common.Cause("create config directory: ", err)
+				}
+			}
+			file, err = os.Create(filePath)
 			if err != nil {
 				return nil, common.Cause("create config file: ", err)
 			}
+			defer file.Close()
 			encoder := json.NewEncoder(file)
 			encoder.SetEscapeHTML(false)
 			encoder.SetIndent("", "    ")
@@ -197,12 +228,16 @@ func LoadConfigFromFile(ctx context.Context, filePath string, watch bool, logger
 			return nil, common.Cause("load config: ", err)
 		}
 	}
+	if err = rawConfig.validate(); err != nil {
+		return nil, common.Cause("validate config: ", err)
+	}
 	root := &Root{
 		Log:       rawConfig.Log,
 		Services:  rawConfig.Services,
 		Router:    rawConfig.Router,
 		Outbounds: rawConfig.Outbounds,
 		Lists:     rawConfig.Lists,
+		WebUI:     rawConfig.WebUI,
 		ctx:       ctx,
 		logger:    logger,
 		filePath:  filePath,

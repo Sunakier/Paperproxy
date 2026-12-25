@@ -88,6 +88,7 @@ func (r *Router) HandleConnection(conn net.Conn, metadata *adapter.Metadata) {
 			// handle sniff
 			if len(ruleConfig.Sniff) > 0 {
 				protocol.Sniff(r.logger, cachedConn, metadata, r.snifferRegistry, ruleConfig.Sniff...)
+				metadata.UpdateStatsIdentity()
 			}
 			// handle rewrite
 			if ruleConfig.Rewrite.TargetAddress != "" {
@@ -150,9 +151,18 @@ func (r *Router) HandleConnection(conn net.Conn, metadata *adapter.Metadata) {
 		if err != nil {
 			r.logger.Warn().Str("id", metadata.ConnectionID).Str("outbound", outbound.Name()).
 				Err(err).Msg("Failed to dial outbound connection")
+			r.access.RUnlock()
+			cachedConn.Close()
+			return
 		}
 		r.access.RUnlock()
-		err = bufio.CopyConn(destinationConn, cachedConn)
+		bufferSize := metadata.RelayBufferSize
+		if bufferSize <= 0 {
+			if sizedOutbound, ok := outbound.(interface{ RelayBufferSize() int }); ok {
+				bufferSize = sizedOutbound.RelayBufferSize()
+			}
+		}
+		err = bufio.CopyConnWithBufferAndTracker(destinationConn, cachedConn, bufferSize, metadata.Stats)
 		var logger *log.Entry
 		if err == nil {
 			logger = r.logger.Info()

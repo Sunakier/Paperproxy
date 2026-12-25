@@ -57,6 +57,15 @@ func (o *Plain) Name() (name string) {
 	return
 }
 
+func (o *Plain) RelayBufferSize() int {
+	o.access.RLock()
+	defer o.access.RUnlock()
+	if o.config == nil {
+		return 0
+	}
+	return o.config.RelayBufferSize
+}
+
 func (o *Plain) PostInitialize(router adapter.Router, provider adapter.RouteResourceProvider) error {
 	var err error
 	if o.config.Dialer != "" {
@@ -97,18 +106,34 @@ func (o *Plain) Reload(options adapter.OutboundReloadOptions) error {
 	return o.PostInitialize(o.router, &options)
 }
 
-func (o *Plain) DialContext(ctx context.Context, network string, address string) (net.Conn, error) {
+func (o *Plain) DialContext(ctx context.Context, networkName string, address string) (net.Conn, error) {
 	o.access.RLock()
 	defer o.access.RUnlock()
-	return o.dialer.DialContext(ctx, network, address)
-}
-
-func (o *Plain) DialContextWithMetadata(ctx context.Context, network string, address string, metadata *adapter.Metadata) (net.Conn, error) {
-	o.access.RLock()
-	defer o.access.RUnlock()
-	conn, err := adapter.DialContextWithMetadata(o.dialer, ctx, network, address, metadata)
+	conn, err := o.dialer.DialContext(ctx, networkName, address)
 	if err != nil {
 		return nil, err
+	}
+	if o.config.SocketOptions != nil {
+		if err = network.SetTCPNoDelay(conn, o.config.SocketOptions.TCPNoDelay); err != nil {
+			conn.Close()
+			return nil, err
+		}
+	}
+	return conn, nil
+}
+
+func (o *Plain) DialContextWithMetadata(ctx context.Context, networkName string, address string, metadata *adapter.Metadata) (net.Conn, error) {
+	o.access.RLock()
+	defer o.access.RUnlock()
+	conn, err := adapter.DialContextWithMetadata(o.dialer, ctx, networkName, address, metadata)
+	if err != nil {
+		return nil, err
+	}
+	if o.config.SocketOptions != nil {
+		if err = network.SetTCPNoDelay(conn, o.config.SocketOptions.TCPNoDelay); err != nil {
+			conn.Close()
+			return nil, err
+		}
 	}
 	if o.config.ProxyProtocolVersion != proxyprotocol.VersionUnspecified {
 		var localAddress netip.AddrPort
@@ -120,7 +145,7 @@ func (o *Plain) DialContextWithMetadata(ctx context.Context, network string, add
 		err = (&proxyprotocol.Header{
 			Version:           uint8(o.config.ProxyProtocolVersion),
 			Command:           proxyprotocol.CommandProxy,
-			TransportProtocol: proxyprotocol.TransportProtocolByNetwork(network) | proxyprotocol.AddressFamilyByAddr(metadata.SourceAddress.Addr()),
+			TransportProtocol: proxyprotocol.TransportProtocolByNetwork(networkName) | proxyprotocol.AddressFamilyByAddr(metadata.SourceAddress.Addr()),
 			SourceAddress:     metadata.SourceAddress,
 		}).WriteHeader(conn, localAddress)
 		if err != nil {

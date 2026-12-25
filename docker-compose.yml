@@ -1,0 +1,16 @@
+services:
+  paperproxy:
+    image: ${PAPERPROXY_IMAGE:-ghcr.io/sunakier/paperproxy:latest}
+    build:
+      context: .
+      args:
+        VERSION: ${PAPERPROXY_VERSION:-local}
+    restart: unless-stopped
+    environment:
+      ZBPROXY_CONFIG: /data/ZBProxy.json
+      ZBPROXY_LISTEN_PORT: "25560"
+    ports:
+      - "25560:25560/tcp"
+      - "8080:8080/tcp"
+    volumes:
+      - ./data:/data

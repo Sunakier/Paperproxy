@@ -10,6 +10,8 @@
 ## Feature Highlights
 
  - [x] ☝ One click to go
+ - [x] 🐳 Docker Compose deployment and automatic GHCR publishing
+ - [x] 🖥️ Token-protected WebUI with user management and live statistics
  - [x] 📋 Highly customizable configuration
  - [x] 🔌 TCP zero-copy relay on Linux with `splice(2)`, and 2 more relay modes
  - [x] 👮 Whitelist/Blacklist for IP and Minecraft player name (Access Control)
@@ -18,6 +20,128 @@
  - [x] 💻 Clean and colorful log outputs, easy to track every connection
  - [x] 🔮 Multiple platforms and architectures
  - And more...
+
+## Current capabilities
+
+### Username allowlists
+
+Minecraft outbounds expose username access control through `NameAccess`. Set `Mode` to `allow`,
+`block`, or leave it empty. `ListTags` can reference multiple named lists under `Lists`. The
+default `Match` mode is `any`, while `all` requires a name to occur in every selected list.
+`LowerCase` normalizes both configured entries and incoming names. List changes are picked up by
+the existing configuration hot reload.
+
+```json
+{
+    "Lists": {
+        "staff": ["Alice", "Bob"],
+        "vip": ["Carol", "Dave"]
+    },
+    "Outbounds": [
+        {
+            "Name": "Hypixel-out",
+            "TargetAddress": "mc.hypixel.net",
+            "TargetPort": 25565,
+            "Minecraft": {
+                "NameAccess": {
+                    "Mode": "allow",
+                    "ListTags": ["staff", "vip"],
+                    "Match": "any",
+                    "LowerCase": true
+                }
+            }
+        }
+    ]
+}
+```
+
+IP and hostname access controls use the same named-list mechanism. A denied Minecraft login gets a
+readable kick message. `UUIDAccess` can use the same structure when a policy needs to match the
+client UUID captured from a modern Login Start packet.
+Enabled panel users are also mirrored to the `user-uuids` list for
+`UUIDAccess.ListTags: ["user-uuids"]`.
+
+### Acceleration and resource controls
+
+- Linux and Android TCP relays prefer the kernel zero-copy path. Other platforms use a configurable
+  userspace relay buffer.
+- `RelayBufferSize` can be set on a service or outbound. The default is 16 KiB and the cap is 4 MiB.
+- `TCPNoDelay`, TCP Fast Open, MPTCP, TCP congestion control, keep-alive, `SO_MARK`, and a chosen
+  source address are available through `SocketOptions`.
+- `MaxConnections` limits concurrent connections per listener.
+- SOCKS4, SOCKS4a, SOCKS5, PROXY protocol, SRV lookup, Minecraft MOTD, and config hot reload are
+  supported.
+
+## One-click Docker deployment
+
+The Dockerfile builds the checked-out source and stores the configuration in `/data`.
+
+```bash
+mkdir -p data
+docker compose up -d --build
+docker compose logs -f paperproxy
+```
+
+The configuration is stored at `./data/ZBProxy.json` and port `25565` is published. The GHCR image
+can also be started directly:
+
+```bash
+docker pull ghcr.io/sunakier/paperproxy:latest
+docker run -d --name paperproxy --restart unless-stopped \
+  -p 25565:25565 \
+  -e ZBPROXY_CONFIG=/data/ZBProxy.json \
+  -v "$PWD/data:/data" \
+  ghcr.io/sunakier/paperproxy:latest
+```
+
+Pushes to `main`, `dev-next`, and `v*` tags publish `linux/amd64` and `linux/arm64` images to
+`ghcr.io/<owner>/<repo>`. The default branch receives the `latest` tag.
+
+## WebUI administration
+
+Enable the panel in `ZBProxy.json`. Tokens must contain at least 16 bytes. Binding it to
+`127.0.0.1` is the default, so an SSH tunnel can be used without exposing the management port.
+
+```json
+{
+    "WebUI": {
+        "Enabled": true,
+        "Listen": "127.0.0.1:8080",
+        "Token": "replace-with-a-long-random-token",
+        "DataDir": "data"
+    }
+}
+```
+
+The dashboard shows active connections, cumulative upload and download traffic, a live connection
+chart, and recent records. Users can be created, disabled, and deleted without restarting the
+proxy. Each user receives a management ID and UUID in `DataDir/users.json`. Enabled users are
+mirrored to the managed `users` allowlist, which can be used with `NameAccess.ListTags: ["users"]`.
+For Docker access from the host, set `Listen` to `0.0.0.0:8080` and expose it only through a
+firewall or a trusted reverse proxy.
+The WebUI currently serves HTTP and does not terminate TLS, so public deployments should put it
+behind an HTTPS reverse proxy.
+
+Traffic records are appended as JSONL in `DataDir/traffic.jsonl`. Management endpoints include
+`/api/users`, `/api/stats`, `/api/stats/stream`, `/api/records`, and `POST /api/reload`. All
+management endpoints require a Bearer token.
+
+`GET/PUT /api/access` manages the public IP policy. `allow` and `block` accept individual IPs and
+CIDR ranges. `allowCountries` and `blockCountries` accept ISO country codes. With a GeoLite2 Country
+database configured, `allowCountries: ["CN"]` restricts access to China. Rejected IPs are closed at
+TCP accept time before Minecraft handshake sniffing, so they receive no MOTD. Static
+`IPAccess.ListTags` entries also accept CIDR ranges.
+
+An SSH tunnel for the default panel listener looks like this:
+
+```bash
+ssh -N -L 8080:127.0.0.1:8080 root@host-196
+```
+
+The protocol layer accepts the UUID in modern Login Start packets, handles the Transfer intent, and
+transparently forwards subsequent packets. It does not translate protocol versions or impersonate
+Mojang online authentication. For Velocity Modern Forwarding, configure a compatible Paper backend
+and shared secret using the [PaperMC forwarding documentation](https://docs.papermc.io/velocity/player-information-forwarding/).
 
 #### **[Join Official Telegram Group](https://t.me/launium)**  
 #### **[Document (W.I.P)](https://launium.com/doc/ZBProxy)**

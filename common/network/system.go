@@ -27,6 +27,7 @@ func NewSystemDialer(options *OutboundSocketOptions) Dialer {
 	if options.MultiPathTCP {
 		SetDialerMultiPathTCP(&out.Dialer, true)
 	}
+	out.TCPNoDelay = options.TCPNoDelay
 
 	return out
 }
@@ -35,6 +36,19 @@ type ControlFunc = func(network string, address string, c syscall.RawConn) error
 
 type systemOutbound struct {
 	net.Dialer
+	TCPNoDelay bool
+}
+
+func (o *systemOutbound) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	conn, err := o.Dialer.DialContext(ctx, network, address)
+	if err != nil {
+		return nil, err
+	}
+	if err = SetTCPNoDelay(conn, o.TCPNoDelay); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	return conn, nil
 }
 
 func (o *systemOutbound) DialTCPContext(ctx context.Context, network, address string) (*net.TCPConn, error) {
