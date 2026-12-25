@@ -133,6 +133,17 @@ database configured, `allowCountries: ["CN"]` restricts access to China. Rejecte
 TCP accept time before Minecraft handshake sniffing, so they receive no MOTD. Static
 `IPAccess.ListTags` entries also accept CIDR ranges.
 
+Example policy for China-only access:
+
+```json
+{
+    "mode": "allow",
+    "match": "any",
+    "allowCountries": ["CN"],
+    "geoIpDatabase": "/data/GeoLite2-Country.mmdb"
+}
+```
+
 An SSH tunnel for the default panel listener looks like this:
 
 ```bash

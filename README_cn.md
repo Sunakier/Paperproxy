@@ -133,6 +133,17 @@ WebUI 当前提供 HTTP，不负责 TLS 终止，公网部署应放在 HTTPS 反
 关闭，不读取 Minecraft 握手，也不会响应 MOTD。静态服务的 `IPAccess.ListTags` 同样支持
 CIDR 内容。
 
+只允许中国地区的策略示例：
+
+```json
+{
+    "mode": "allow",
+    "match": "any",
+    "allowCountries": ["CN"],
+    "geoIpDatabase": "/data/GeoLite2-Country.mmdb"
+}
+```
+
 管理面板隧道示例：
 
 ```bash
