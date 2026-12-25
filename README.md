@@ -82,14 +82,15 @@ docker compose up -d --build
 docker compose logs -f paperproxy
 ```
 
-The configuration is stored at `./data/ZBProxy.json` and port `25565` is published. The GHCR image
+The configuration is stored at `./data/ZBProxy.json`. Linux Compose uses host networking and publishes TCP on `25560`. The GHCR image
 can also be started directly:
 
 ```bash
 docker pull ghcr.io/sunakier/paperproxy:latest
 docker run -d --name paperproxy --restart unless-stopped \
-  -p 25565:25565 \
+  --network host \
   -e ZBPROXY_CONFIG=/data/ZBProxy.json \
+  -e ZBPROXY_LISTEN_PORT=25560 \
   -v "$PWD/data:/data" \
   ghcr.io/sunakier/paperproxy:latest
 ```

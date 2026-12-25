@@ -83,14 +83,15 @@ docker compose up -d --build
 docker compose logs -f paperproxy
 ```
 
-配置文件位于 `./data/ZBProxy.json`，服务端口映射为 `25565`。也可以只使用已经发布的
+配置文件位于 `./data/ZBProxy.json`，Linux Compose 使用 host network，公网 TCP 端口为 `25560`。也可以只使用已经发布的
 GHCR 镜像：
 
 ```bash
 docker pull ghcr.io/sunakier/paperproxy:latest
 docker run -d --name paperproxy --restart unless-stopped \
-  -p 25565:25565 \
+  --network host \
   -e ZBPROXY_CONFIG=/data/ZBProxy.json \
+  -e ZBPROXY_LISTEN_PORT=25560 \
   -v "$PWD/data:/data" \
   ghcr.io/sunakier/paperproxy:latest
 ```
