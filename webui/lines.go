@@ -28,11 +28,11 @@ func (s *Server) canManageLines(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-func decodeLineRequest(w http.ResponseWriter, r *http.Request, body any) bool {
+func decodeAdminRequest(w http.ResponseWriter, r *http.Request, body any) bool {
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(body) != nil || decoder.Decode(new(any)) != io.EOF {
-		writeError(w, http.StatusBadRequest, "请检查请求格式、地址和端口")
+		writeError(w, http.StatusBadRequest, "请检查请求格式和字段类型")
 		return false
 	}
 	return true
@@ -47,7 +47,7 @@ func (s *Server) handleLines(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, s.config.Lines.Lines())
 	case http.MethodPut:
 		var input lines.View
-		if !decodeLineRequest(w, r, &input) {
+		if !decodeAdminRequest(w, r, &input) {
 			return
 		}
 		view, err := s.config.Lines.SaveLines(input.Revision, input.Plan)
@@ -76,7 +76,7 @@ func (s *Server) handleDiagnostics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req lines.Request
-	if !decodeLineRequest(w, r, &req) {
+	if !decodeAdminRequest(w, r, &req) {
 		return
 	}
 	runtime := s.config.Lines.LineRuntime()

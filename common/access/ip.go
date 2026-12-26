@@ -15,13 +15,14 @@ import (
 // Block accept both individual addresses and CIDR prefixes. Country filters
 // require a MaxMind country database at GeoIPDatabase.
 type IPPolicy struct {
-	Mode           string   `json:"mode,omitempty"`
-	Match          string   `json:"match,omitempty"`
-	Allow          []string `json:"allow,omitempty"`
-	Block          []string `json:"block,omitempty"`
-	AllowCountries []string `json:"allowCountries,omitempty"`
-	BlockCountries []string `json:"blockCountries,omitempty"`
-	GeoIPDatabase  string   `json:"geoIpDatabase,omitempty"`
+	Mode            string   `json:"mode,omitempty"`
+	Match           string   `json:"match,omitempty"`
+	Allow           []string `json:"allow,omitempty"`
+	Block           []string `json:"block,omitempty"`
+	AllowCountries  []string `json:"allowCountries,omitempty"`
+	BlockCountries  []string `json:"blockCountries,omitempty"`
+	GeoIPDatabase   string   `json:"geoIpDatabase,omitempty"`
+	GeoIPAutoUpdate bool     `json:"geoIpAutoUpdate,omitempty"`
 }
 
 type IPListMatcher struct {
@@ -102,6 +103,7 @@ type IPPolicyMatcher struct {
 	allow          IPListMatcher
 	block          IPListMatcher
 	geo            *geoip2.Reader
+	database       DatabaseInfo
 	geoMu          sync.RWMutex
 	allowCountries map[string]struct{}
 	blockCountries map[string]struct{}
@@ -120,13 +122,17 @@ func ValidateIPPolicy(policy IPPolicy) error {
 			return fmt.Errorf("invalid ISO country code %q", country)
 		}
 	}
-	if (len(policy.AllowCountries) > 0 || len(policy.BlockCountries) > 0) && strings.TrimSpace(policy.GeoIPDatabase) == "" {
+	if policy.usesCountries() && strings.TrimSpace(policy.GeoIPDatabase) == "" {
 		return errors.New("GeoIPDatabase is required when country filters are configured")
 	}
 	return nil
 }
 
 func NewIPPolicyMatcher(policy IPPolicy) (*IPPolicyMatcher, error) {
+	return newIPPolicyMatcher(policy, false)
+}
+
+func newIPPolicyMatcher(policy IPPolicy, initial bool) (*IPPolicyMatcher, error) {
 	if err := ValidateIPPolicy(policy); err != nil {
 		return nil, err
 	}
@@ -151,10 +157,18 @@ func NewIPPolicyMatcher(policy IPPolicy) (*IPPolicyMatcher, error) {
 	for _, country := range policy.BlockCountries {
 		matcher.blockCountries[strings.ToUpper(strings.TrimSpace(country))] = struct{}{}
 	}
-	if len(matcher.allowCountries) > 0 || len(matcher.blockCountries) > 0 {
-		matcher.geo, err = geoip2.Open(strings.TrimSpace(policy.GeoIPDatabase))
+	if path := strings.TrimSpace(policy.GeoIPDatabase); path != "" {
+		matcher.geo, matcher.database, err = openDatabase(path)
+		// On restart, leave the panel reachable for repair. A country policy
+		// must never silently turn into an IP-only policy on database failure.
+		if initial && err != nil {
+			matcher.database.Path = path
+			matcher.database.Error = err.Error()
+			matcher.database.Restricted = policy.usesCountries()
+			return matcher, nil
+		}
 		if err != nil {
-			return nil, fmt.Errorf("open GeoIP database: %w", err)
+			return nil, fmt.Errorf("无法加载 GeoIP 数据库: %w", err)
 		}
 	}
 	return matcher, nil
@@ -180,9 +194,31 @@ func (m *IPPolicyMatcher) Allow(item string) bool {
 	if err != nil {
 		return false
 	}
+	address = address.Unmap()
+	var country string
+	// A database used only for operator lookups adds no GeoIP query to
+	// connection admission.
+	if m.policy.usesCountries() && !isLocal(address) {
+		country = m.country(address)
+	}
+	allowed, _ := m.decision(address, country)
+	return allowed
+}
+
+func (p IPPolicy) usesCountries() bool {
+	return (p.Mode != BlockMode && len(p.AllowCountries) > 0) || len(p.BlockCountries) > 0
+}
+
+// decision is shared by connection admission and the panel's policy preview.
+func (m *IPPolicyMatcher) decision(address netip.Addr, country string) (bool, string) {
+	if m == nil {
+		return true, "未启用动态策略"
+	}
+	if m.database.Restricted {
+		return false, "国家规则所需数据库不可用，暂时拒绝新连接"
+	}
 	allowIP := m.allow.Contains(address)
 	blockIP := m.block.Contains(address)
-	country := m.country(address)
 	allowCountry := country != "" && hasCountry(m.allowCountries, country)
 	blockCountry := country != "" && hasCountry(m.blockCountries, country)
 	allowMatch := allowIP || allowCountry
@@ -195,16 +231,20 @@ func (m *IPPolicyMatcher) Allow(item string) bool {
 			blockMatch = (len(m.policy.Block) == 0 || blockIP) && (len(m.blockCountries) == 0 || blockCountry)
 		}
 	}
-	if m.policy.Mode == AllowMode {
-		return allowMatch && !blockMatch
+	if blockMatch {
+		return false, "命中阻止条件"
 	}
-	if m.policy.Mode == BlockMode {
-		return !blockMatch
+	// A legacy empty mode with non-empty lists still enforces those lists.
+	if m.policy.Mode == AllowMode || (m.policy.Mode == DefaultMode && (len(m.policy.Allow) > 0 || len(m.allowCountries) > 0)) {
+		if allowMatch {
+			return true, "命中允许条件"
+		}
+		return false, "未命中允许条件"
 	}
-	if len(m.policy.Allow) > 0 || len(m.allowCountries) > 0 {
-		return allowMatch && !blockMatch
+	if m.policy.Mode == BlockMode || len(m.policy.Block) > 0 || len(m.blockCountries) > 0 {
+		return true, "未命中阻止条件"
 	}
-	return !blockMatch
+	return true, "未启用动态策略"
 }
 
 func (m *IPPolicyMatcher) country(address netip.Addr) string {

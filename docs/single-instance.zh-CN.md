@@ -53,6 +53,21 @@ MC 主动探测使用协议版本 767。客户端列表刷新使用客户端请�
 
 MTR 在 Linux 使用带 JSON 支持的 mtr，并要求 mtr-packet 能创建原始套接字。仓库的 Dockerfile 已安装 mtr-tiny，Compose 指定 NET_RAW。Windows 使用系统 tracert，每跳最多 3 个 ICMP 样本。直连时追踪所选公网目标 IP，代理时只能追踪公网代理接入点。本地代理、私有地址或缺少权限时可改用线路测速。中间跳的未响应率不能单独用来判断游戏丢包。
 
+## GeoIP 与手机管理
+
+1. 在手机底部选择「GeoIP」，首次使用选择国家库或城市库，点「下载并启用」。服务端从 [DB-IP Lite](https://db-ip.com/db/download/ip-to-country-lite) 获取公开发行的 MMDB，无需账号。下载在后台进行，可切换到其他页面。城市库较大，下载和切换前请留出足够内存和磁盘空间。
+2. 页面会显示当前库、构建日期、大小和更新结果。「一键更新」重复检查同一版本时会验证并复用已有文件。可选的每月自动更新默认关闭，开启后服务启动约一分钟以及之后每 24 小时检查一次，已有当月库时跳过联网。切换到手动文件时关闭自动更新。
+3. 上传已有数据库到服务器后，也可在「数据库路径与手动加载」中加载本地 GeoLite2、GeoIP2 或 DB-IP 的 Country / City 文件。Docker 使用容器内部的路径，例如 `/data/GeoLite2-Country.mmdb`。不支持 ASN 数据库，单文件上限为 256 MiB。
+4. 输入 IPv4 或 IPv6 可以查看归属地与**已保存动态策略**的判断。实际接入还要通过静态规则、玩家名单等检查。前置 PROXY protocol 场景下，动态策略按 TCP 对端过滤，连接记录显示的转发地址可能不同。私网、保留地址与无数据的地址不会命中国家条件。
+5. 安装数据库不会开启国家过滤。需要限制来源时，选择允许或阻止模式，再用地区选择器或输入两位代码添加条件。仅允许中国大陆时选择「仅允许匹配项」，只在允许的国家或地区中添加 CN。香港、澳门和台湾分别使用 HK、MO 和 TW。保存后只影响新连接。关闭动态策略会清空动态名单，仍可使用 GeoIP 查询。
+6. 手机上的线路、代理、诊断、玩家和已结束连接都可分组或分页查看。入口和上游可以折叠，编辑中的线路或策略在底部显示保存操作。连接来源、DNS 候选地址和 MTR 跳点使用当前库在本地查询，不上传用户 IP。地理信息可能有偏差，尤其是任播 IP，选路请以实际状态响应为准。
+
+托管数据库保存在 `WebUI.DataDir/geoip/`。下载使用固定的官方 HTTPS 源，验证解压后文件摘要、数据库类型和双栈记录。验证、写盘或热切换失败时旧库继续可用。旧版文件保留供手动回退，备份时请同时保存 `ip-policy.json` 和其中引用的数据库。管理接口 `GET /api/geoip`、`POST /api/geoip/update`、`POST /api/geoip/lookup`、`PUT /api/geoip/auto` 和 `PUT /api/geoip/local` 均要求 Bearer Token。
+
+重启时若配置指向的数据库已丢失或损坏且有生效的国家规则，代理会暂停接收新用户，管理面板仍可用于重新下载和修复。仅使用 IP / CIDR 的规则继续生效。托管目录需支持硬链接，城市库更新过程中需要同时容纳新旧两个版本。
+
+数据来源为 [IP Geolocation by DB-IP](https://db-ip.com/)，[Country Lite](https://db-ip.com/db/download/ip-to-country-lite) 和 [City Lite](https://db-ip.com/db/download/ip-to-city-lite) 采用 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)。
+
 ## 配置与恢复
 
 [完整双端口示例](../examples/single-instance.json) 使用占位的 SS 服务器与密码，请先换成实际值。示例的面板通过 ZBPROXY_WEB_TOKEN 启用。不要用示例直接覆盖现有配置。

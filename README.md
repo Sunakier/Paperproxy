@@ -9,6 +9,8 @@ Run multiple TCP or Minecraft listeners in a single process with a separate upst
 
 🚀 A simple, fast, high performance multipurpose TCP relay, primarily developed for building Hypixel reverse proxies.
 
+The mobile panel includes one-click [DB-IP Lite](https://db-ip.com/) Country and City downloads, optional monthly updates, local IPv4/IPv6 lookups and a preview of the saved dynamic access policy. Existing Country and City MMDB files can also be loaded from the server.
+
 ## Feature Highlights
 
  - [x] ☝ One click to go

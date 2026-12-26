@@ -50,8 +50,7 @@ type Instance struct {
 	configMu           sync.Mutex
 	managedUsers       set.StringSet
 	managedUUIDs       set.StringSet
-	managedIPMu        sync.RWMutex
-	managedIPPolicy    *access.IPPolicy
+	policyStore        access.PolicyStore
 	listenPortOverride uint16
 }
 
@@ -110,48 +109,25 @@ func (i *Instance) Stats() *stats.Collector {
 	return i.statistics
 }
 
-func cloneIPPolicy(policy access.IPPolicy) access.IPPolicy {
-	policy.Allow = append([]string(nil), policy.Allow...)
-	policy.Block = append([]string(nil), policy.Block...)
-	policy.AllowCountries = append([]string(nil), policy.AllowCountries...)
-	policy.BlockCountries = append([]string(nil), policy.BlockCountries...)
-	return policy
+// PolicyStore owns the single dynamic matcher shared by this instance's
+// listeners and the administration panel.
+func (i *Instance) PolicyStore() *access.PolicyStore {
+	return &i.policyStore
 }
 
-// ApplyIPPolicy replaces the runtime IP and country policy on every inbound
-// service. Rejected clients are closed before protocol sniffing, so they never
-// receive a Minecraft MOTD.
+// ApplyIPPolicy updates all listeners without rebinding them. The panel
+// uses PolicyStore.Apply directly when it also needs to persist a change.
 func (i *Instance) ApplyIPPolicy(policy access.IPPolicy) error {
-	matcher, err := access.NewIPPolicyMatcher(policy)
-	if err != nil {
-		return err
-	}
-	_ = matcher.Close()
-	i.configMu.Lock()
-	defer i.configMu.Unlock()
-	policy = cloneIPPolicy(policy)
-	i.managedIPMu.Lock()
-	i.managedIPPolicy = &policy
-	i.managedIPMu.Unlock()
 	if i.config == nil {
 		return errors.New("no config provided for ZBProxy")
 	}
-	for _, controller := range i.services {
-		if err = controller.SetIPPolicy(policy); err != nil {
-			return err
-		}
+	if err := i.policyStore.Load(policy); err != nil {
+		return err
+	}
+	if info := i.policyStore.Info(); !info.Available && info.Path != "" {
+		i.logger.Warn().Str("path", info.Path).Str("error", info.Error).Bool("rejectNewConnections", info.Restricted).Msg("GeoIP unavailable, repair in WebUI")
 	}
 	return nil
-}
-
-func (i *Instance) managedIPPolicySnapshot() *access.IPPolicy {
-	i.managedIPMu.RLock()
-	defer i.managedIPMu.RUnlock()
-	if i.managedIPPolicy == nil {
-		return nil
-	}
-	policy := cloneIPPolicy(*i.managedIPPolicy)
-	return &policy
 }
 
 // ApplyManagedUsers updates the built-in users list used by a NameAccess
@@ -231,6 +207,7 @@ func (i *Instance) UpdateConfig() {
 }
 
 func (i *Instance) Close() {
+	defer i.policyStore.Close()
 	i.configMu.Lock()
 	defer i.configMu.Unlock()
 	if i.stopProbes != nil {
@@ -400,14 +377,9 @@ func (i *Instance) applyLocked(root *config.Root, persist bool) error {
 			return fmt.Errorf("入口名称或端口无效或重复 %q :%d", cfg.Name, cfg.Listen)
 		}
 		names[cfg.Name] = true
-		s := service.NewService(i.logger, cfg, i.statistics)
+		s := service.NewServiceWithPolicyStore(i.logger, cfg, i.statistics, &i.policyStore)
 		pending[cfg.Listen] = s
 		s.UpdateRouter(router)
-		if policy := i.managedIPPolicySnapshot(); policy != nil {
-			if err = s.SetIPPolicy(*policy); err != nil {
-				return err
-			}
-		}
 		if err = s.Prepare(i.ctx, i.services[cfg.Listen]); err != nil {
 			return fmt.Errorf("入口 %s :%d: %w", cfg.Name, cfg.Listen, err)
 		}

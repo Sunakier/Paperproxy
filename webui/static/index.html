@@ -2,10 +2,12 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
   <meta name="referrer" content="no-referrer">
   <title>Paperproxy 控制台</title>
   <link rel="stylesheet" href="/panel.css">
+  <link rel="stylesheet" href="/geo.css">
+  <script defer src="/geo.js"></script>
   <script defer src="/panel.js"></script>
 </head>
 <body>
@@ -18,6 +20,11 @@
     <symbol id="exit" viewBox="0 0 24 24"><path d="M10 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5M9 12h12m-5-5 5 5-5 5"/></symbol>
     <symbol id="reload" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 6.6M20 4v7h-7"/></symbol>
     <symbol id="add" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="overviewIcon" viewBox="0 0 24 24"><path d="M3 19h18M5 15V9m7 6V4m7 11v-4"/></symbol>
+    <symbol id="linesIcon" viewBox="0 0 24 24"><circle cx="5" cy="6" r="2.5"/><circle cx="19" cy="18" r="2.5"/><path d="M7.5 6H17a3 3 0 1 1 0 6H7a3 3 0 1 0 0 6h9.5"/></symbol>
+    <symbol id="diagnosticsIcon" viewBox="0 0 24 24"><path d="M2 12h5l3-8 4 16 3-8h5"/></symbol>
+    <symbol id="playersIcon" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2 20c0-4 3-6 7-6s7 2 7 6M16 5a3 3 0 0 1 0 6m2 4q4 1 4 5"/></symbol>
+    <symbol id="accessIcon" viewBox="0 0 24 24"><path d="M12 2 4 5v5q0 8 8 12 8-4 8-12V5Z"/><path d="m8 12 3 3 5-6"/></symbol>
   </svg>
   <main id="login">
     <form id="loginForm" class="sheet">
@@ -35,11 +42,11 @@
       <div class="wrap toolbar">
         <div class="brand"><svg aria-hidden="true"><use href="#mark"/></svg>Paperproxy</div>
         <nav aria-label="主导航">
-          <button data-page="overview" aria-current="page">运行概览</button>
-          <button data-page="lines">线路与出口</button>
-          <button data-page="diagnostics">线路诊断</button>
-          <button data-page="players">玩家名单</button>
-          <button data-page="access">IP 策略</button>
+          <button data-page="overview" aria-controls="overview" aria-current="page" aria-label="运行概览"><svg class="icon" aria-hidden="true"><use href="#overviewIcon"/></svg><span><span class="long">运行</span>概览</span></button>
+          <button data-page="lines" aria-controls="lines" aria-label="线路与出口"><svg class="icon" aria-hidden="true"><use href="#linesIcon"/></svg><span>线路<span class="long">与出口</span></span></button>
+          <button data-page="diagnostics" aria-controls="diagnostics" aria-label="线路诊断"><svg class="icon" aria-hidden="true"><use href="#diagnosticsIcon"/></svg><span><span class="long">线路</span>诊断</span></button>
+          <button data-page="players" aria-controls="players" aria-label="玩家名单"><svg class="icon" aria-hidden="true"><use href="#playersIcon"/></svg><span>玩家<span class="long">名单</span></span></button>
+          <button data-page="access" aria-controls="access" aria-label="GeoIP 与访问策略"><svg class="icon" aria-hidden="true"><use href="#accessIcon"/></svg><span>GeoIP<span class="long"> 与策略</span></span></button>
         </nav>
         <span class="badge" id="status" role="status">连接中</span>
         <button class="plain" id="logout" aria-label="退出控制台" title="退出控制台"><svg class="icon" aria-hidden="true"><use href="#exit"/></svg>退出</button>
@@ -75,13 +82,13 @@
           </figure>
         </div>
         <div class="sheet">
-          <div class="row padded">
+          <div class="row padded" id="sessionToolbar">
             <div class="segments" id="sessionTabs" role="group" aria-label="连接类型">
               <button data-list="active" aria-pressed="true">活动连接</button>
               <button data-list="recent" aria-pressed="false">最近结束</button>
               <button data-list="summary" aria-pressed="false">线路汇总</button>
             </div>
-            <input type="search" id="sessionSearch" aria-label="筛选连接" placeholder="玩家、来源 IP、线路或出口">
+            <input type="search" id="sessionSearch" aria-label="筛选连接" placeholder="玩家、来源 IP、线路或出口" autocapitalize="none" spellcheck="false">
           </div>
           <div id="sessions"></div>
           <div class="row foot">
@@ -94,8 +101,8 @@
       <section id="lines" hidden>
         <div class="row heading">
           <h1>线路与出口</h1>
-          <div class="row">
-            <span class="muted" id="draftState"></span>
+          <div class="row" id="lineActions">
+            <span class="muted" id="draftState" role="status"></span>
             <button id="reloadLines"><svg class="icon" aria-hidden="true"><use href="#reload"/></svg>重新载入</button>
             <button id="saveLines" form="lineForm" class="primary" disabled>保存配置</button>
           </div>
@@ -104,15 +111,26 @@
         <p id="lineNote" role="status"></p>
         <form id="lineForm" hidden>
           <fieldset id="lineFields">
-            <div class="row section-title"><h2>监听入口</h2><button type="button" id="addEntry"><svg class="icon" aria-hidden="true"><use href="#add"/></svg>新增入口</button></div>
-            <div id="entries"></div>
-            <div class="sheet" id="advanced" hidden>
-              <h2>高级配置入口</h2>
-              <p class="muted">这些入口由主配置文件管理，面板仅展示。</p>
-              <div id="unmanaged"></div>
+            <div class="row" id="lineIndex">
+              <div class="segments" role="group" aria-label="线路设置">
+                <button type="button" aria-controls="entryGroup" aria-pressed="true">监听入口 <span id="entryCount"></span></button>
+                <button type="button" aria-controls="proxyGroup" aria-pressed="false">代理出口 <span id="proxyCount"></span></button>
+              </div>
+              <button type="button" id="foldLines" class="plain">全部收起</button>
             </div>
-            <div class="row section-title"><h2>代理出口</h2><button type="button" id="addEgress"><svg class="icon" aria-hidden="true"><use href="#add"/></svg>新增出口</button></div>
-            <div id="egresses"></div>
+            <div id="entryGroup">
+              <div class="row section-title"><h2>监听入口</h2><button type="button" id="addEntry"><svg class="icon" aria-hidden="true"><use href="#add"/></svg>新增入口</button></div>
+              <div id="entries"></div>
+              <div class="sheet padded" id="advanced" hidden>
+                <h2>高级配置入口</h2>
+                <p class="muted">这些入口由主配置文件管理，面板仅展示。</p>
+                <div id="unmanaged"></div>
+              </div>
+            </div>
+            <div id="proxyGroup" hidden>
+              <div class="row section-title"><h2>代理出口</h2><button type="button" id="addEgress"><svg class="icon" aria-hidden="true"><use href="#add"/></svg>新增出口</button></div>
+              <div id="egresses"></div>
+            </div>
           </fieldset>
         </form>
       </section>
@@ -120,28 +138,39 @@
       <section id="diagnostics" hidden>
         <div class="row heading"><h1>线路诊断</h1><button id="editLines">编辑线路</button></div>
         <p role="alert" id="diagError"></p>
-        <div class="sheet padded">
-          <div class="row section-title"><h2>已保存的线路</h2><span class="muted" id="probeTime"></span></div>
+        <details class="sheet padded" id="liveRoutes">
+          <summary>已保存的线路 <span class="muted" id="probeTime"></span></summary>
           <div id="probeSummary"></div>
-        </div>
-        <div class="sheet padded">
-          <div class="row actions">
-            <label>入口与上游<select id="target"></select></label>
-            <button id="dns">查询 DNS</button>
-            <button class="primary" id="probe">测试候选 IP</button>
+          <div class="row pageBar" id="probePages" hidden>
+            <span id="probeCount" class="muted"></span>
+            <div class="row"><button id="probePrev">上一页</button><button id="probeNext">下一页</button></div>
           </div>
-          <p class="muted" id="diagScope"></p>
-          <p role="status" id="diagNote"></p>
-          <div id="probeResults"></div>
-        </div>
+        </details>
         <div class="sheet padded">
-          <div class="row actions">
-            <label>MTR 目标<select id="traceIP"></select></label>
-            <button id="mtr">开始 MTR</button>
+          <label>入口与上游<select id="target" aria-describedby="targetInfo"></select></label>
+          <p class="muted" id="targetInfo"></p>
+          <div class="segments" id="diagMode" role="group" aria-label="诊断方式">
+            <button aria-controls="probeTools" aria-pressed="true">DNS 与测速</button>
+            <button aria-controls="traceTools" aria-pressed="false">MTR 路径</button>
           </div>
-          <p class="muted" id="traceScope"></p>
-          <p role="status" id="traceNote"></p>
-          <div id="traceResults"></div>
+          <div id="probeTools">
+            <div class="row actions">
+              <button id="dns">查询 DNS</button>
+              <button class="primary" id="probe">测试候选 IP</button>
+            </div>
+            <p class="muted" id="diagScope"></p>
+            <p role="status" id="diagNote"></p>
+            <div id="probeResults"></div>
+          </div>
+          <div id="traceTools" hidden>
+            <div class="row actions">
+              <label>MTR 目标<select id="traceIP"></select></label>
+              <button id="mtr" class="primary">开始 MTR</button>
+            </div>
+            <p class="muted" id="traceScope"></p>
+            <p role="status" id="traceNote"></p>
+            <div id="traceResults"></div>
+          </div>
         </div>
       </section>
 
@@ -152,20 +181,68 @@
         </div>
         <div class="sheet">
           <form id="createUser" class="row actions padded">
-            <label>Minecraft 用户名<input id="username" required minlength="3" maxlength="16" pattern="[A-Za-z0-9_]{3,16}" placeholder="3–16 位字母、数字或下划线"></label>
+            <label>Minecraft 用户名<input id="username" required minlength="3" maxlength="16" pattern="[A-Za-z0-9_]{3,16}" placeholder="3–16 位字母、数字或下划线" autocapitalize="none" spellcheck="false"></label>
             <button class="primary">添加玩家</button>
           </form>
           <p class="muted inset">启用后写入 users 名单。请在 Minecraft 入口勾选“只允许名单内已启用的玩家名”，或在高级配置中引用该名单。面板 UUID 仅作本地标识，未验证游戏身份。</p>
           <p role="status" id="userStatus"></p>
+          <div id="playerToolbar" class="row inset">
+            <input type="search" id="playerSearch" aria-label="筛选玩家名单" placeholder="搜索用户名或本地 UUID" autocapitalize="none" spellcheck="false">
+            <span class="muted" id="playerCount"></span>
+          </div>
           <div id="users"></div>
+          <div class="row foot" id="playerPages" hidden>
+            <button id="playerPrev">上一页</button><span class="muted" id="playerPage"></span><button id="playerNext">下一页</button>
+          </div>
         </div>
       </section>
 
       <section id="access" hidden>
-        <div class="row heading"><h1>IP 访问策略</h1><button id="reloadAccess"><svg class="icon" aria-hidden="true"><use href="#reload"/></svg>重新载入</button></div>
+        <div class="row heading"><h1>GeoIP 与访问策略</h1><button id="reloadAccess"><svg class="icon" aria-hidden="true"><use href="#reload"/></svg>重新载入</button></div>
+        <div class="sheet padded" id="geoManager">
+          <div class="row">
+            <h2>地理位置数据库</h2>
+            <span class="badge" id="geoState" role="status">读取中</span>
+          </div>
+          <p id="geoDetails" class="muted"></p>
+          <div class="geoBar">
+            <label>更新来源
+              <select id="geoEdition">
+                <option value="country">DB-IP Lite · 国家和地区</option>
+                <option value="city">DB-IP Lite · 省份和城市</option>
+              </select>
+            </label>
+            <button class="primary" id="geoDownload" disabled>下载并启用</button>
+          </div>
+          <small id="geoSourceHint"></small>
+          <progress id="geoProgress" aria-label="数据库更新进度" hidden></progress>
+          <p id="geoFeedback" role="status"></p>
+          <p id="geoError" role="alert"></p>
+          <label class="check" id="geoAutoRow" hidden><input type="checkbox" id="geoAuto">每月自动更新，失败后次日重试</label>
+          <details id="geoAdvanced">
+            <summary>数据库路径与手动加载</summary>
+            <p class="muted mono" id="geoCurrentPath"></p>
+            <form id="geoLocal" class="geoBar">
+              <label>服务器上的 Country 或 City 文件<input id="geoDb" placeholder="/data/GeoLite2-Country.mmdb" required spellcheck="false" autocapitalize="none"></label>
+              <button id="geoLoad">加载文件</button>
+            </form>
+            <small>手动加载会关闭自动更新。旧库保留在服务器上。</small>
+          </details>
+        </div>
+        <div class="sheet padded">
+          <h2>IP 归属地与策略检查</h2>
+          <form id="geoLookup" class="geoBar">
+            <label>IPv4 或 IPv6<input id="geoAddress" required autocomplete="off" placeholder="输入一个 IP 地址" autocapitalize="none" spellcheck="false" enterkeyhint="search"></label>
+            <button id="geoCheck">本地查询</button>
+          </form>
+          <div id="geoAnswer" aria-live="polite"></div>
+          <p id="geoLookupError" role="alert"></p>
+          <small>仅检查已保存的动态规则。归属地是估算值，不能据此确定任播落点。</small>
+        </div>
         <p id="accessError" role="alert"></p>
         <form id="accessForm" class="sheet" hidden>
           <fieldset id="accessFields" class="padded">
+            <h2>新连接访问策略</h2>
             <div class="grid">
               <label>应用于全部入口<select id="ipMode"><option value="">关闭动态策略</option><option value="allow">仅允许匹配项，排除阻止项</option><option value="block">阻止匹配项</option></select></label>
               <label>同组 IP 和国家条件<select id="ipMatch"><option value="any">任意一项匹配</option><option value="all">同时匹配</option></select></label>
@@ -174,18 +251,23 @@
             <div class="grid" id="policyLists">
               <div id="allowFields">
                 <label>允许的 IP 或 CIDR<textarea id="ipAllow" rows="5" placeholder="每行一项，例如 203.0.113.0/24"></textarea></label>
-                <label>允许的国家或地区代码<input id="countryAllow" placeholder="CN,HK"></label>
+                <label>允许的国家或地区代码<input id="countryAllow" placeholder="CN,HK" autocapitalize="characters" spellcheck="false"></label>
+                <div class="countryTools" id="allowTools"></div>
               </div>
               <div>
                 <label>阻止的 IP 或 CIDR<textarea id="ipBlock" rows="5" placeholder="每行一项，例如 2001:db8::/32"></textarea></label>
-                <label>阻止的国家或地区代码<input id="countryBlock" placeholder="US"></label>
+                <label>阻止的国家或地区代码<input id="countryBlock" placeholder="US" autocapitalize="characters" spellcheck="false"></label>
+                <div class="countryTools" id="blockTools"></div>
               </div>
-              <label class="wide">GeoIP 数据库路径<input id="geoDb" placeholder="/data/GeoLite2-Country.mmdb"></label>
             </div>
           </fieldset>
-          <div class="row foot"><span id="accessStatus" role="status"></span><button id="saveAccess" class="primary">保存策略</button></div>
+          <div class="row foot" id="accessActions"><span id="accessStatus" role="status"></span><button id="saveAccess" class="primary">保存策略</button></div>
         </form>
       </section>
+      <footer id="geoCredit" class="muted" hidden>
+        <a href="https://db-ip.com/" target="_blank" rel="noopener noreferrer">IP Geolocation by DB-IP</a>
+        · <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>
+      </footer>
     </main>
   </div>
   <dialog id="confirmation" aria-labelledby="confirmTitle" aria-describedby="confirmBody">

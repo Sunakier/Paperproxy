@@ -14,6 +14,12 @@ var panelCSS []byte
 //go:embed static/panel.js
 var panelJS []byte
 
+//go:embed static/geo.css
+var geoCSS []byte
+
+//go:embed static/geo.js
+var geoJS []byte
+
 func registerPanelAssets(mux *http.ServeMux) {
 	serve := func(path, contentType string, data []byte) {
 		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
@@ -30,4 +36,6 @@ func registerPanelAssets(mux *http.ServeMux) {
 	}
 	serve("/panel.css", "text/css", panelCSS)
 	serve("/panel.js", "text/javascript", panelJS)
+	serve("/geo.css", "text/css", geoCSS)
+	serve("/geo.js", "text/javascript", geoJS)
 }

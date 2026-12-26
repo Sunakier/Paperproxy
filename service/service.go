@@ -43,7 +43,8 @@ type serviceState struct {
 	legacyOutbound *minecraft.Outbound
 	ipAccessLists  []access.IPListMatcher
 	statistics     *stats.Collector
-	ipPolicy       *access.IPPolicyMatcher
+	ipPolicy       *access.PolicyStore
+	ownsPolicy     bool
 }
 
 // One listening socket, accept loop and connection count survive revisions.
@@ -57,10 +58,22 @@ type binding struct {
 var _ adapter.Service = (*Service)(nil)
 
 func NewService(logger *log.Logger, newConfig *config.Service, statistics *stats.Collector) *Service {
+	return NewServiceWithPolicyStore(logger, newConfig, statistics, nil)
+}
+
+// NewServiceWithPolicyStore borrows the instance's dynamic policy. Standalone
+// services with no shared store retain ownership of their own policy.
+func NewServiceWithPolicyStore(logger *log.Logger, newConfig *config.Service, statistics *stats.Collector, store *access.PolicyStore) *Service {
+	owned := store == nil
+	if owned {
+		store = &access.PolicyStore{}
+	}
 	return &Service{state: &serviceState{
 		logger:     logger,
 		config:     newConfig,
 		statistics: statistics,
+		ipPolicy:   store,
+		ownsPolicy: owned,
 	}}
 }
 
@@ -70,8 +83,8 @@ func (b *binding) listenLoop() {
 		if err != nil {
 			return
 		}
-		// Only the admission check needs the live GeoIP reader. Publication
-		// waits for this check, never for a handshake, dial or relay.
+		// Both dynamic and static IP filters evaluate the TCP peer. Do not
+		// treat an unverified PROXY header as an authenticated client address.
 		b.mu.RLock()
 		state := b.current
 		if state == nil {
@@ -345,7 +358,7 @@ func (s *Service) Activate() {
 	if old == nil {
 		s.state.logger.Info().Str("service", s.state.config.Name).Msg("Listening on " + b.socket.Addr().String())
 		go b.listenLoop()
-	} else if old.ipPolicy != s.state.ipPolicy {
+	} else if old.ownsPolicy && old.ipPolicy != s.state.ipPolicy {
 		_ = old.ipPolicy.Close()
 	}
 }
@@ -376,7 +389,7 @@ func (s *Service) Reload(ctx context.Context, newConfig *config.Service) error {
 	if err := next.prepare(ctx, reuse); err != nil {
 		return err
 	}
-	next.state.ipPolicy = s.state.ipPolicy
+	next.state.ipPolicy, next.state.ownsPolicy = s.state.ipPolicy, s.state.ownsPolicy
 
 	next.Activate()
 	if reuse == nil {
@@ -410,21 +423,12 @@ func (s *Service) UpdateRouter(router adapter.Router) {
 }
 
 func (s *Service) SetIPPolicy(policy access.IPPolicy) error {
-	matcher, err := access.NewIPPolicyMatcher(policy)
-	if err != nil {
-		return err
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	next := *s.state
-	old := next.ipPolicy
-	next.ipPolicy = matcher
-	if err := s.replaceState(&next); err != nil {
-		_ = matcher.Close()
-		return err
+	if s.active && !s.ownsListener() {
+		return os.ErrClosed
 	}
-	_ = old.Close()
-	return nil
+	return s.state.ipPolicy.Apply(policy, nil)
 }
 
 // stop closes a socket only for its current owner or the original candidate
@@ -444,10 +448,15 @@ func (s *Service) closeLocked() error {
 	if s.binding != nil {
 		err = s.binding.stop(s.state)
 	}
-	_ = s.state.ipPolicy.Close()
+	store := s.state.ipPolicy
+	if s.state.ownsPolicy {
+		_ = store.Close()
+		store = &access.PolicyStore{}
+	}
 	s.state = &serviceState{
 		config: s.state.config, logger: s.state.logger,
 		router: s.state.router, statistics: s.state.statistics,
+		ipPolicy: store, ownsPolicy: s.state.ownsPolicy,
 	}
 	s.binding, s.active = nil, false
 	return err

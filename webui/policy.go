@@ -43,18 +43,14 @@ func SaveIPPolicy(path string, policy access.IPPolicy) error {
 	temporaryName := temporary.Name()
 	defer os.Remove(temporaryName)
 	if _, err = temporary.Write(data); err == nil {
-		err = temporary.Close()
-	} else {
-		_ = temporary.Close()
+		err = temporary.Sync()
+	}
+	if closeErr := temporary.Close(); err == nil {
+		err = closeErr
 	}
 	if err != nil {
 		return err
 	}
-	if err = os.Rename(temporaryName, path); err == nil {
-		return nil
-	}
-	if removeErr := os.Remove(path); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
-		return err
-	}
+	// Never delete an existing usable policy if replacement fails.
 	return os.Rename(temporaryName, path)
 }

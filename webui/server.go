@@ -18,6 +18,7 @@ import (
 )
 
 type ServerConfig struct {
+	PolicyStore   *access.PolicyStore
 	Lines         LineController
 	Listen        string
 	Token         string
@@ -30,6 +31,8 @@ type ServerConfig struct {
 }
 
 type Server struct {
+	geo           geoManager
+	policies      *access.PolicyStore
 	policyMu      sync.Mutex
 	config        ServerConfig
 	users         *UserStore
@@ -71,7 +74,15 @@ func NewServer(config ServerConfig, users *UserStore, statistics *stats.Collecto
 		ipPolicyPath:  config.IPPolicyPath,
 		applyIPPolicy: config.ApplyIPPolicy,
 	}
+	if err := server.initGeo(); err != nil {
+		return nil, err
+	}
 	mux := http.NewServeMux()
+	mux.HandleFunc("/api/geoip", server.handleGeoIP)
+	mux.HandleFunc("/api/geoip/update", server.handleGeoUpdate)
+	mux.HandleFunc("/api/geoip/lookup", server.handleGeoLookup)
+	mux.HandleFunc("/api/geoip/local", server.handleGeoLocal)
+	mux.HandleFunc("/api/geoip/auto", server.handleGeoAuto)
 	registerPanelAssets(mux)
 	mux.HandleFunc("/api/lines", server.handleLines)
 	mux.HandleFunc("/api/lines/dns", server.handleDiagnostics)
@@ -100,6 +111,10 @@ func (s *Server) Start() error {
 		return err
 	}
 	s.listener = listener
+	defer s.geo.cancel()
+	if s.geo.dir != "" {
+		go s.geoSchedule()
+	}
 	return s.httpServer.Serve(listener)
 }
 
@@ -114,7 +129,12 @@ func (s *Server) Close() error {
 	if s == nil || s.httpServer == nil {
 		return nil
 	}
-	return s.httpServer.Close()
+	s.geo.cancel()
+	err := s.httpServer.Close()
+	if s.config.PolicyStore == nil {
+		_ = s.policies.Close()
+	}
+	return err
 }
 
 func (s *Server) handleIndex(writer http.ResponseWriter, request *http.Request) {
@@ -305,37 +325,31 @@ func (s *Server) handleAccess(writer http.ResponseWriter, request *http.Request)
 	if !s.requireAuth(writer, request) {
 		return
 	}
-	s.policyMu.Lock()
-	defer s.policyMu.Unlock()
 	switch request.Method {
 	case http.MethodGet:
-		writeJSON(writer, http.StatusOK, s.ipPolicy)
+		s.policyMu.Lock()
+		policy := s.ipPolicy
+		s.policyMu.Unlock()
+		writeJSON(writer, http.StatusOK, policy)
 	case http.MethodPut:
 		var policy access.IPPolicy
 		if !decodeJSON(request, &policy) {
 			writeError(writer, http.StatusBadRequest, "invalid JSON body")
 			return
 		}
-		if err := access.ValidateIPPolicy(policy); err != nil {
+		s.policyMu.Lock()
+		// A filter draft can remain open while a new database is downloaded.
+		// An omitted path keeps the live database even when filtering is off.
+		if strings.TrimSpace(policy.GeoIPDatabase) == "" && (s.policies.Info().Available || len(policy.AllowCountries)+len(policy.BlockCountries) > 0) {
+			policy.GeoIPDatabase = s.ipPolicy.GeoIPDatabase
+		}
+		policy.GeoIPAutoUpdate = policy.GeoIPDatabase == s.ipPolicy.GeoIPDatabase && s.ipPolicy.GeoIPAutoUpdate
+		err := s.installPolicyLocked(policy)
+		s.policyMu.Unlock()
+		if err != nil {
 			writeError(writer, http.StatusBadRequest, err.Error())
 			return
 		}
-		if s.applyIPPolicy != nil {
-			if err := s.applyIPPolicy(policy); err != nil {
-				writeError(writer, http.StatusInternalServerError, err.Error())
-				return
-			}
-		}
-		if s.ipPolicyPath != "" {
-			if err := SaveIPPolicy(s.ipPolicyPath, policy); err != nil {
-				if s.applyIPPolicy != nil {
-					_ = s.applyIPPolicy(s.ipPolicy)
-				}
-				writeError(writer, http.StatusInternalServerError, err.Error())
-				return
-			}
-		}
-		s.ipPolicy = policy
 		writeJSON(writer, http.StatusOK, policy)
 	default:
 		writer.Header().Set("Allow", "GET, PUT")

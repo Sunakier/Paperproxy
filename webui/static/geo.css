@@ -1,0 +1,53 @@
+#geoManager { scroll-margin-top: 16px; }
+#geoDetails, #geoAnswer, #geoCurrentPath, #geoSourceHint, .geoPlace { overflow-wrap: anywhere; }
+#geoState { flex-shrink: 0; }
+#geoManager .row { justify-content: space-between; }
+#geoProgress { width: 100%; height: 8px; accent-color: var(--accent); margin-top: 16px; }
+#geoAdvanced { border-block-start: 1px solid var(--line); margin-block-start: 12px; }
+#geoAdvanced summary { display: flex; justify-content: space-between; align-items: center; gap: 8px; cursor: pointer; min-height: 44px; padding-top: 8px; }
+#geoAdvanced summary::after { content: '＋'; color: var(--muted); }
+#geoAdvanced[open] summary::after { content: '−'; }
+#geoAdvanced[open] summary { color: var(--accent); }
+.geoBar { display: grid; gap: 12px; align-items: end; grid-template-columns: minmax(0, 1fr) auto; margin-block: 12px; }
+.geoBar > button { min-width: 120px; }
+#geoAutoRow { margin-block-start: 8px; cursor: pointer; }
+#geoAutoRow input { flex-shrink: 0; }
+#geoAnswer:not(:empty) { padding: 12px 0; border-block-start: 1px solid var(--line); }
+#geoAnswer .badge { margin-inline-end: 8px; }
+#geoAnswer p { margin: 4px 0 0; }
+#geoCredit { text-align: center; margin-block-start: 20px; }
+#geoCredit a { color: var(--muted); text-underline-offset: 3px; }
+#accessFields > h2 { margin-block-end: 16px; }
+#accessFields .grid > div { min-width: 0; }
+#policyLists textarea { min-height: 96px; }
+.countryTools { margin-top: 8px; }
+.countryTools > div { display: flex; gap: 8px; flex-wrap: wrap; }
+.countryTools > div:not(:empty) { margin-top: 8px; }
+.countryTools button { background: var(--tint); color: var(--strong); border-color: transparent; padding-inline: 12px; }
+.countryTools button:hover { border-color: var(--edge); }
+.countryTools select { color: var(--ink); }
+.countryTools button span { max-width: 40ch; white-space: normal; overflow-wrap: anywhere; }
+#accessActions { justify-content: space-between; }
+@media (max-width: 760px) {
+  #geoManager .row { gap: 8px; }
+  .geoBar { gap: 8px; }
+  .geoBar > button { min-width: 0; padding-inline: 12px; }
+  #geoAdvanced .geoBar, #geoManager > .geoBar { grid-template-columns: minmax(0, 1fr); }
+  #geoAddress { padding-inline: 8px; }
+  #geoDetails { font-size: var(--body); }
+  #accessForm.dirty #accessActions {
+    position: fixed; inset: auto 0 var(--nav-height); z-index: 4;
+    padding: 8px var(--safe-x); background: var(--paper); border-top: 1px solid var(--line);
+  }
+  :root:has(#access:not([hidden]) #accessForm.dirty) { --action-height: 64px; }
+  #accessStatus { overflow-wrap: anywhere; }
+  #accessActions button { margin-inline-start: auto; }
+  #accessFields select, #accessFields input { text-overflow: ellipsis; }
+  .countryTools button { min-height: 44px; max-width: 100%; }
+  #geoCredit a { display: inline-flex; min-height: 44px; align-items: center; }
+}
+@media (max-width: 375px) {
+  #access > .heading h1 { font-size: 20px; }
+  #access > .heading button { padding-inline: 8px; }
+  #geoLookup { grid-template-columns: minmax(0, 1fr); }
+}

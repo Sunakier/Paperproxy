@@ -28,14 +28,32 @@ function bytes(n) {
 }
 
 function table(headers, rows, numeric = []) {
-  const cell = (value, i, tag) => `<${tag} data-label="${esc(headers[i])}" class="${numeric.includes(i) ? 'num' : ''}"><span>${value}</span></${tag}>`;
-  return `<div class="table-wrap"><table><thead><tr>${headers.map((v, i) => cell(esc(v), i, 'th')).join('')}</tr></thead>
-    <tbody>${rows.map(row => `<tr>${row.map((v, i) => cell(v, i, 'td')).join('')}</tr>`).join('')}</tbody></table></div>`;
+  const cell = (value, i, tag) => {
+    const header = tag === 'th';
+    const label = header ? '' : `<span aria-hidden="true" class="cellLabel">${esc(headers[i])}</span>`;
+    return `<${tag} ${header ? 'scope="col" role="columnheader"' : 'role="cell"'} class="${numeric.includes(i) ? 'num' : ''}">${label}<span>${value}</span></${tag}>`;
+  };
+  return `<div class="table-wrap"><table role="table"><thead role="rowgroup"><tr role="row">${headers.map((v, i) => cell(esc(v), i, 'th')).join('')}</tr></thead>
+    <tbody role="rowgroup">${rows.map(row => `<tr role="row">${row.map((v, i) => cell(v, i, 'td')).join('')}</tr>`).join('')}</tbody></table></div>`;
 }
 
+// Keep hidden forms mounted so switching sections preserves unfinished edits.
+function showPanel(group, selected) {
+  for (const button of $(group).querySelectorAll('button[aria-controls]')) {
+    const panel = button.getAttribute('aria-controls');
+    button.setAttribute('aria-pressed', String(panel === selected));
+    $(panel).hidden = panel !== selected;
+  }
+  geoPanel.paint();
+}
+
+const narrow = matchMedia('(max-width: 760px)');
+const listSize = () => narrow.matches ? 8 : 20;
+
 function notice(id, message, type = '') {
-  $(id).className = type;
-  text(id, message);
+  const el = $(id);
+  if (el.className !== type) el.className = type;
+  if (el.textContent !== message) el.textContent = message;
 }
 
 function confirmation(title, body, action) {
@@ -100,7 +118,9 @@ async function api(path, method = 'GET', body, timeout = 15000) {
   }
 }
 
+const scrollPositions = new Map();
 function navigate(next) {
+  scrollPositions.set(page, window.scrollY);
   $(page).hidden = true;
   page = next;
   $(page).hidden = false;
@@ -108,16 +128,26 @@ function navigate(next) {
     if (button.dataset.page === page) button.setAttribute('aria-current', 'page');
     else button.removeAttribute('aria-current');
   }
-  if (page === 'overview') drawChart();
+  if (page === 'overview') { drawChart(); renderSessions(); poll(); }
   if (page === 'players') loadUsers();
-  if (page === 'access' && !changed.has('access')) loadAccess();
+  if (page === 'access') {
+    if (!changed.has('access')) loadAccess();
+    else geoPanel.refresh();
+  }
   if (page === 'lines' || page === 'diagnostics') loadLines();
-  window.scrollTo(0, 0);
+  window.scrollTo(0, scrollPositions.get(next) || 0);
 }
 
 document.querySelector('nav').addEventListener('click', event => {
   const button = event.target.closest('[data-page]');
-  if (button && page !== button.dataset.page) navigate(button.dataset.page);
+  if (!button) return;
+  if (page !== button.dataset.page) navigate(button.dataset.page);
+  else window.scrollTo(0, 0);
+  if (event.detail === 0) {
+    const heading = $(page).querySelector('h1');
+    heading.tabIndex = -1;
+    heading.focus();
+  }
 });
 window.addEventListener('beforeunload', event => {
   if (!changed.size) return;
@@ -137,7 +167,6 @@ let snapshot;
 let samples = [];
 let sessionList = 'active';
 let sessionPage = 0;
-const pageSize = 20;
 
 function drawChart() {
   const canvas = $('chart');
@@ -206,6 +235,8 @@ function summarize(records) {
 
 function renderSessions() {
   if (!snapshot) return;
+  const pageSize = listSize();
+  $('sessions').dataset.list = sessionList;
   const summary = sessionList === 'summary';
   const recent = sessionList !== 'active';
   const sessions = [...(snapshot[recent ? 'recent' : 'active'] || [])];
@@ -237,7 +268,7 @@ function renderSessions() {
   const rows = items.slice(start, start + pageSize).map(r => {
     const seconds = Math.max(0, (r.durationMs ?? (Date.parse(snapshot.timestamp) - Date.parse(r.startedAt))) / 1000);
     return [
-      `${esc(r.username || kinds[r.kind] || '—')}<small>${esc(r.remoteAddr)}</small>`,
+      `${esc(r.username || kinds[r.kind] || '—')}<small>${esc(r.remoteAddr)}</small>${geoPanel.label(r.remoteAddr)}`,
       `${esc(r.service)}<small>${esc(r.outbound)}</small>`,
       `${esc(r.upstream || '—')}<small>${esc(r.egress || (r.upstream ? '直连' : ''))}</small>`,
       (r.cached ? '缓存命中' : r.upstream || r.dialMs ? ms(r.dialMs) : '—') +
@@ -265,8 +296,12 @@ $('sessionTabs').onclick = event => {
   } else renderSessions();
 };
 $('sessionSearch').oninput = () => { sessionPage = 0; renderSessions(); };
-$('previous').onclick = () => { sessionPage--; renderSessions(); };
-$('next').onclick = () => { sessionPage++; renderSessions(); };
+function turnPage(toolbar, render) {
+  render();
+  if (narrow.matches) $(toolbar).scrollIntoView({block: 'start'});
+}
+$('previous').onclick = () => { sessionPage--; turnPage('sessionToolbar', renderSessions); };
+$('next').onclick = () => { sessionPage++; turnPage('sessionToolbar', renderSessions); };
 
 function renderStats(data) {
   const t = Date.parse(data.timestamp);
@@ -297,17 +332,35 @@ function renderStats(data) {
 
 // Player lists are distinct from active sessions.
 let players = [];
+let playerPage = 0;
+function renderPlayers() {
+  const search = $('playerSearch').value.trim().toLowerCase();
+  const filtered = players.map((user, index) => ({user, index})).filter(({user}) =>
+    !search || user.username.toLowerCase().includes(search) || user.uuid.toLowerCase().includes(search));
+  const size = listSize();
+  const pages = Math.max(1, Math.ceil(filtered.length / size));
+  playerPage = Math.min(pages - 1, playerPage);
+  const rows = filtered.slice(playerPage * size, (playerPage + 1) * size);
+  text('playerCount', `共 ${filtered.length} 名玩家`);
+  text('playerPage', `${playerPage + 1} / ${pages}`);
+  $('playerPages').hidden = pages === 1;
+  $('playerPrev').disabled = playerPage === 0;
+  $('playerNext').disabled = playerPage + 1 === pages;
+  $('users').innerHTML = rows.length ? table(
+    ['用户名', '本地 UUID', '名单状态', '更新时间', '操作'],
+    rows.map(({user, index}) => [
+      esc(user.username), `<span class="mono">${esc(user.uuid)}</span>`,
+      user.enabled ? badge('已启用', 'good') : badge('已停用', ''), date(user.updatedAt),
+      `<button data-toggle="${index}" aria-label="${user.enabled ? '停用' : '启用'}玩家 ${esc(user.username)}">${user.enabled ? '停用' : '启用'}</button><button class="danger" data-delete="${index}" aria-label="删除玩家 ${esc(user.username)}">删除</button>`
+    ]), [3, 4]) : empty(search ? '没有匹配的玩家，请调整筛选条件。' : '暂无玩家，请在上方添加用户名。');
+}
+$('playerSearch').oninput = () => { playerPage = 0; renderPlayers(); };
+$('playerPrev').onclick = () => { playerPage--; turnPage('playerToolbar', renderPlayers); };
+$('playerNext').onclick = () => { playerPage++; turnPage('playerToolbar', renderPlayers); };
 function loadUsers() {
   return busy($('reloadUsers'), 'userStatus', async () => {
     players = await api('users');
-    $('users').innerHTML = players.length ? table(
-      ['用户名', '本地 UUID', '名单状态', '更新时间', '操作'],
-      players.map((user, i) => [
-        esc(user.username), `<span class="mono">${esc(user.uuid)}</span>`,
-        user.enabled ? badge('已启用', 'good') : badge('已停用', ''),
-        date(user.updatedAt),
-        `<button data-toggle="${i}">${user.enabled ? '停用' : '启用'}</button><button class="danger" data-delete="${i}">删除</button>`
-      ]), [3, 4]) : empty('暂无玩家，请在上方添加用户名。');
+    renderPlayers();
   });
 }
 $('reloadUsers').onclick = loadUsers;
@@ -342,7 +395,7 @@ function showPolicyFields() {
   $('allowFields').hidden = mode !== 'allow';
   $('ipMatch').disabled = !mode;
   text('policyHint', mode
-    ? '策略在握手前生效。被拒绝的连接不会收到 MOTD。指定国家或地区时须填写服务器上的 GeoIP 数据库路径。'
+    ? '策略在握手前生效。被拒绝的连接不会收到 MOTD。按地区筛选前请先启用上方数据库。'
     : '保存后将清空动态名单。主配置文件中的静态访问规则仍然生效。');
 }
 
@@ -351,18 +404,21 @@ function renderPolicy(data) {
   const block = [...(data.block || []), ...(data.blockCountries || [])];
   $('ipMode').value = data.mode || (allow.length ? 'allow' : block.length ? 'block' : '');
   $('ipMatch').value = data.match || 'any';
-  $('geoDb').value = data.geoIpDatabase || '';
+
   $('ipAllow').value = (data.allow || []).join('\n');
   $('ipBlock').value = (data.block || []).join('\n');
   $('countryAllow').value = (data.allowCountries || []).join(',');
   $('countryBlock').value = (data.blockCountries || []).join(',');
   showPolicyFields();
+  geoPanel.syncLists();
+  $('accessForm').classList.remove('dirty');
   changed.delete('access');
   $('accessForm').hidden = false;
 }
 
 async function loadAccess() {
   if (changed.has('access') && !await confirmation('重新载入 IP 策略？', '未保存的策略将被覆盖。', '放弃更改')) return;
+  geoPanel.refresh();
   await busy($('reloadAccess'), 'accessError', async () => {
     $('accessFields').disabled = $('saveAccess').disabled = true;
     try {
@@ -377,6 +433,8 @@ $('reloadAccess').onclick = loadAccess;
 $('ipMode').onchange = showPolicyFields;
 $('accessForm').oninput = () => {
   changed.add('access');
+  $('accessForm').classList.add('dirty');
+  geoPanel.syncLists();
   notice('accessStatus', '尚未保存', 'pending');
 };
 $('accessForm').onsubmit = async event => {
@@ -386,10 +444,14 @@ $('accessForm').onsubmit = async event => {
     mode, match: $('ipMatch').value,
     allow: mode ? splitList($('ipAllow').value) : [],
     block: mode ? splitList($('ipBlock').value) : [],
-    allowCountries: mode ? splitList($('countryAllow').value.toUpperCase()) : [],
-    blockCountries: mode ? splitList($('countryBlock').value.toUpperCase()) : [],
-    geoIpDatabase: mode ? $('geoDb').value.trim() : ''
+    allowCountries: mode ? geoPanel.codes('countryAllow') : [],
+    blockCountries: mode ? geoPanel.codes('countryBlock') : []
   };
+  if ((mode === 'allow' && policy.allowCountries.length || policy.blockCountries.length) && !geoPanel.available()) {
+    text('accessError', '请先下载或加载 GeoIP 数据库，再保存国家或地区规则。');
+    $('geoManager').scrollIntoView({block:'start'});
+    return;
+  }
   if (mode === 'allow' && !policy.allow.length && !policy.allowCountries.length) {
     if (!await confirmation('允许名单为空', '保存后所有新连接都会被拒绝。', '拒绝所有新连接')) return;
   }
@@ -399,6 +461,7 @@ $('accessForm').onsubmit = async event => {
     try {
       renderPolicy(await api('access', 'PUT', policy));
       notice('accessStatus', '策略已保存');
+      text('geoAnswer','');
     } finally {
       $('accessFields').disabled = $('reloadAccess').disabled = false;
     }
@@ -415,7 +478,81 @@ const endpoint = (host, port) => `${host.includes(':') ? '[' + host + ']' : host
 const lineAction = (action, label, danger = false) =>
   `<button type="button" data-action="${action}" class="plain${danger ? ' danger' : ''}">${label}</button>`;
 const portInput = (name, value) =>
-  `<input name="${name}" type="number" min="1" max="65535" required value="${esc(value)}">`;
+  `<input name="${name}" type="number" inputmode="numeric" min="1" max="65535" required value="${esc(value)}">`;
+
+// Object identity survives upstream reordering and edits to a display name.
+const folded = new WeakSet();
+function modelFor(node) {
+  if (node.hasAttribute('data-up')) return draft.entries[node.closest('[data-entry]').dataset.entry].upstreams[node.dataset.up];
+  return node.hasAttribute('data-entry') ? draft.entries[node.dataset.entry] : draft.egresses[node.dataset.proxy];
+}
+
+function editorLabel(item) {
+  if (item.upstreams) return [item.name || '未命名入口', [item.listen && `:${item.listen}`,
+    item.protocol === 'minecraft' ? 'Minecraft' : 'TCP', `${item.upstreams.length} 个上游`].filter(Boolean).join(' · ')];
+  if (item.type) return [item.name || '未命名出口', [item.type.toUpperCase(), item.address].filter(Boolean).join(' · ')];
+  return [item.host ? endpoint(item.host, item.port) : '未填写目标', item.proxy ? item.proxy.name || '未命名出口' : '直连'];
+}
+
+function summaryLabel(prefix, item) {
+  const [name, info] = editorLabel(item);
+  return `<summary><span class="muted">${prefix}</span><span class="itemLabel">${esc(name)}</span><small>${esc(info)}</small></summary>`;
+}
+
+function updateEditorLabel(node, item) {
+  const [name, info] = editorLabel(item);
+  node.querySelector(':scope > summary .itemLabel').textContent = name;
+  node.querySelector(':scope > summary small').textContent = info;
+}
+
+function syncFoldAction() {
+  const group = $('entryGroup').hidden ? $('proxyGroup') : $('entryGroup');
+  $('foldLines').hidden = !group.querySelector('details');
+  text('foldLines', group.querySelector('details.editor[open]') ? '全部收起' : '全部展开');
+}
+
+$('lineFields').addEventListener('toggle', event => {
+  const node = event.target;
+  if (node.tagName !== 'DETAILS' || !node.isConnected) return;
+  if (node.open) folded.delete(modelFor(node));
+  else folded.add(modelFor(node));
+  syncFoldAction();
+}, true);
+
+$('lineIndex').onclick = event => {
+  const button = event.target.closest('button');
+  if (!button) return;
+  if (button.id === 'foldLines') {
+    const group = $('entryGroup').hidden ? $('proxyGroup') : $('entryGroup');
+    const expand = !group.querySelector('details.editor[open]');
+    for (const item of group.querySelectorAll('details')) item.open = expand;
+  } else {
+    showPanel('lineIndex', button.getAttribute('aria-controls'));
+  }
+  syncFoldAction();
+  // Scroll the section itself. A sticky index is already in the viewport.
+  ($('entryGroup').hidden ? $('proxyGroup') : $('entryGroup')).scrollIntoView({block: 'start'});
+};
+
+function revealEditor(field) {
+  const group = field.closest('#entryGroup, #proxyGroup');
+  if (!group) return;
+  showPanel('lineIndex', group.id);
+  for (let node = field.closest('details'); node; node = node.parentElement.closest('details')) {
+    folded.delete(modelFor(node));
+    node.open = true;
+  }
+  syncFoldAction();
+}
+
+// Native validation can only focus visible fields. Reveal the first invalid
+// input synchronously, including its group and any collapsed ancestors.
+$('lineForm').addEventListener('invalid', event => {
+  if (event.target === $('lineForm').querySelector('input:invalid,select:invalid')) {
+    revealEditor(event.target);
+    event.target.scrollIntoView({block: 'center'});
+  } else event.preventDefault();
+}, true);
 
 function newUpstream() {
   return {host: '', port: 25565, mode: 'auto', ip: '', proxy: null};
@@ -431,6 +568,9 @@ function createDraft() {
     }))
   }));
   draft = {revision: saved.revision, entries, egresses};
+  for (const list of [entries, egresses, ...entries.map(e => e.upstreams)]) {
+    for (const item of list.slice(1)) folded.add(item);
+  }
   changed.delete('lines');
   text('draftState', '');
   text('lineError', '');
@@ -441,20 +581,17 @@ function createDraft() {
 
 function markDraft() {
   changed.add('lines');
-  text('draftState', '未保存');
+  if (!$('draftState').textContent) text('draftState', '未保存');
   text('lineError', '');
   if (!saved.preset) text('lineNote', '');
   $('saveLines').disabled = false;
 }
 
 function upstreamEditor(up, j, total) {
-  return `<div class="upstream" data-up="${j}">
-    <div class="row"><h3>上游 ${j + 1}</h3>
-      <div>${j > 0 ? lineAction('up', '上移') : ''}${j + 1 < total ? lineAction('down', '下移') : ''}
-      ${total > 1 ? lineAction('removeUp', '移除上游', true) : ''}</div>
-    </div>
+  return `<details class="upstream" data-up="${j}"${folded.has(up) ? '' : ' open'}>
+    ${summaryLabel(`上游 ${j + 1}`, up)}
     <div class="grid">
-      <label>目标主机<input name="host" required maxlength="253" placeholder="域名或 IP" value="${esc(up.host)}"></label>
+      <label>目标主机<input name="host" autocapitalize="none" spellcheck="false" required maxlength="253" placeholder="域名或 IP" value="${esc(up.host)}"></label>
       <label>目标端口${portInput('port', up.port)}</label>
       <label>目标解析<select name="mode">
         ${option('auto', '本地 DNS 测速优选', up.mode)}${option('', '使用原始地址', up.mode)}${option('fixed', '固定 IP', up.mode)}
@@ -463,14 +600,18 @@ function upstreamEditor(up, j, total) {
         ${option(-1, '直连', up.proxy ? null : -1)}
         ${draft.egresses.map((p, i) => option(i, p.name || `出口 ${i + 1}`, p === up.proxy ? i : -1)).join('')}
       </select></label>
-      ${up.mode === 'fixed' ? `<label class="wide">固定连接 IP，保留原目标主机名<input name="ip" required value="${esc(up.ip)}" placeholder="IPv4 或 IPv6"></label>` : ''}
+      ${up.mode === 'fixed' ? `<label class="wide">固定连接 IP，保留原目标主机名<input name="ip" autocapitalize="none" spellcheck="false" required value="${esc(up.ip)}" placeholder="IPv4 或 IPv6"></label>` : ''}
     </div>
-  </div>`;
+    ${total > 1 ? `<div class="row itemActions">
+      ${j > 0 ? lineAction('up', '上移') : ''}${j + 1 < total ? lineAction('down', '下移') : ''}
+      ${lineAction('removeUp', '移除上游', true)}</div>` : ''}
+  </details>`;
 }
 
 function entryEditor(entry, i) {
-  return `<div class="sheet padded" data-entry="${i}">
-    <div class="row section-title"><h3>入口 ${i + 1}</h3>${lineAction('removeEntry', '移除入口', true)}</div>
+  return `<details class="sheet editor" data-entry="${i}"${folded.has(entry) ? '' : ' open'}>
+    ${summaryLabel(`入口 ${i + 1}`, entry)}
+    <div class="padded">
     <div class="grid four">
       <label>入口名称<input name="name" required value="${esc(entry.name)}" placeholder="例如 主线路"></label>
       <label>监听端口${portInput('listen', entry.listen)}</label>
@@ -484,8 +625,10 @@ function entryEditor(entry, i) {
     </div>
     ${entry.protocol === 'minecraft' ? `<p><label class="check"><input name="usersOnly" type="checkbox"${entry.usersOnly ? ' checked' : ''}>只允许名单内已启用的玩家名（忽略大小写，不验证正版身份）</label></p>` : ''}
     ${entry.upstreams.map((up, j) => upstreamEditor(up, j, entry.upstreams.length)).join('')}
-    <div class="row upstream">${lineAction('addUp', '＋ 新增上游')}<span class="muted">仅新连接按当前策略选路。</span></div>
-  </div>`;
+    <div class="row itemActions">${lineAction('addUp', '＋ 新增上游')}${lineAction('removeEntry', '移除入口', true)}</div>
+    <small>仅新连接按当前策略选路。</small>
+    </div>
+  </details>`;
 }
 
 function canRetainPassword(p) {
@@ -496,21 +639,24 @@ function canRetainPassword(p) {
 function proxyEditor(p, i) {
   const ss = p.type === 'ss';
   const withSecret = ss || p.type === 'socks5';
-  return `<div class="sheet padded" data-proxy="${i}">
-    <div class="row section-title"><h3>出口 ${i + 1}</h3>${lineAction('removeProxy', '移除出口', true)}</div>
+  return `<details class="sheet editor" data-proxy="${i}"${folded.has(p) ? '' : ' open'}>
+    ${summaryLabel(`出口 ${i + 1}`, p)}
+    <div class="padded">
     <div class="grid three">
       <label>出口名称<input name="name" value="${esc(p.name)}" required></label>
       <label>代理类型<select name="type">
         ${['socks5', 'ss', 'socks4', 'socks4a'].map(type => option(type, type === 'ss' ? 'Shadowsocks' : type.toUpperCase(), p.type)).join('')}
       </select></label>
-      <label>接入地址<input name="address" value="${esc(p.address)}" placeholder="host:port 或 [IPv6]:port" required></label>
+      <label>接入地址<input name="address" autocapitalize="none" spellcheck="false" value="${esc(p.address)}" placeholder="host:port 或 [IPv6]:port" required></label>
       ${ss ? `<label>加密方式<select name="method">${methods.map(m => option(m, m, p.method)).join('')}</select></label>`
-        : `<label>用户名（可选）<input name="username" value="${esc(p.username)}" autocomplete="off"></label>`}
+        : `<label>用户名（可选）<input name="username" value="${esc(p.username)}" autocomplete="off" autocapitalize="none" spellcheck="false"></label>`}
       ${withSecret ? `<label>密码<input type="password" name="password" autocomplete="new-password"></label>` : ''}
       ${p.hasPassword && p.type === 'socks5' ? `<label class="check"><input type="checkbox" name="clearPassword"${p.clearPassword ? ' checked' : ''}>清除用户名与密码</label>` : ''}
     </div>
     ${p.hasPassword ? '<p class="muted">名称、类型和地址未变时留空可保留密码。更改后请重新输入。</p>' : ''}
-  </div>`;
+    <div class="row itemActions">${lineAction('removeProxy', '移除出口', true)}</div>
+    </div>
+  </details>`;
 }
 
 function updatePasswordState(node, p) {
@@ -526,6 +672,8 @@ function updatePasswordState(node, p) {
 
 function renderLines() {
   $('lineForm').hidden = false;
+  text('entryCount', count(draft.entries.length));
+  text('proxyCount', count(draft.egresses.length));
   $('saveLines').disabled = !changed.has('lines');
   $('entries').innerHTML = draft.entries.map(entryEditor).join('') ||
     empty('暂无面板管理的入口。可新增入口并设置一个或多个上游。');
@@ -539,6 +687,7 @@ function renderLines() {
     updatePasswordState(node, proxy);
   }
   $('advanced').hidden = !saved.unmanaged?.length;
+  syncFoldAction();
   text('unmanaged', (saved.unmanaged || []).map(e => `${e.name} · :${e.listen}`).join('　'));
 }
 
@@ -555,6 +704,9 @@ $('lineForm').oninput = event => {
   const item = upNode ? entry.upstreams[upNode.dataset.up] : proxy || entry;
   item[name] = name === 'proxy' ? draft.egresses[input.value] || null :
     input.type === 'checkbox' ? input.checked : input.value;
+  if (['name', 'listen', 'host', 'port', 'proxy', 'address'].includes(name)) {
+    updateEditorLabel(upNode || entryNode || proxyNode, item);
+  }
   if (proxy) {
     if (name === 'type') {
       proxy.method = proxy.type === 'ss' ? methods[0] : '';
@@ -565,6 +717,10 @@ $('lineForm').oninput = event => {
       for (const select of $('entries').querySelectorAll('select[name=proxy]')) {
         const index = Number(proxyNode.dataset.proxy);
         select.options[index + 1].text = proxy.name || `出口 ${index + 1}`;
+        if (select.value === String(index)) {
+          const node = select.closest('[data-up]');
+          updateEditorLabel(node, modelFor(node));
+        }
       }
     }
     updatePasswordState(proxyNode, proxy);
@@ -599,8 +755,13 @@ $('lineForm').onclick = async event => {
       ups.push(newUpstream());
       focus = `[data-entry="${i}"] [data-up="${ups.length - 1}"] [name=host]`;
       break;
-    case 'up': [ups[j - 1], ups[j]] = [ups[j], ups[j - 1]]; break;
-    case 'down': [ups[j], ups[j + 1]] = [ups[j + 1], ups[j]]; break;
+    case 'up':
+    case 'down': {
+      const dest = j + (button.dataset.action === 'up' ? -1 : 1);
+      [ups[j], ups[dest]] = [ups[dest], ups[j]];
+      focus = `[data-entry="${i}"] [data-up="${dest}"] > summary`;
+      break;
+    }
     case 'removeUp':
       if (!await confirmation(`移除上游 ${j + 1}？`, '保存配置后将不再向此上游分配新连接。', '移除上游')) return;
       ups.splice(j, 1);
@@ -622,7 +783,11 @@ $('lineForm').onclick = async event => {
   }
   markDraft();
   renderLines();
-  if (focus) document.querySelector(focus)?.focus();
+  if (focus) {
+    const field = document.querySelector(focus);
+    revealEditor(field);
+    field.focus();
+  }
 };
 
 function linePayload() {
@@ -647,6 +812,7 @@ function linePayload() {
 function acceptLines(data, force = false) {
   const updated = !saved || saved.revision !== data.revision;
   saved = data;
+  probeRefreshedAt = Date.now();
   if (force || !draft || (updated && !changed.has('lines'))) createDraft();
   else if (draft.revision !== saved.revision) {
     text('lineError', '服务器配置已更新。草稿保留在本页，请复制需要保留的内容后重新载入。');
@@ -695,26 +861,37 @@ $('lineForm').onsubmit = async event => {
   });
   $('lineFields').disabled = $('reloadLines').disabled = false;
   $('saveLines').disabled = !changed.has('lines');
+  if (page === 'lines') ($('lineError').textContent ? $('lineError') : $('lineNote')).scrollIntoView({block: 'nearest'});
 };
 
 // Diagnostics operate on saved entry/index pairs only. Never let the polling
 // loop change an in-progress editor, manual result or selected trace address.
 let targets = [];
 let diagnosing = false;
+let probePage = 0;
+let probeRefreshedAt;
+$('liveRoutes').open = !narrow.matches;
+$('diagMode').onclick = event => {
+  const button = event.target.closest('button');
+  if (button) showPanel('diagMode', button.getAttribute('aria-controls'));
+};
+$('probePrev').onclick = () => { probePage--; turnPage('liveRoutes', () => renderTargets(false)); };
+$('probeNext').onclick = () => { probePage++; turnPage('liveRoutes', () => renderTargets(false)); };
 function target() { return targets[$('target').value]; }
 
 function resultRow(v) {
   return [
-    esc(v.ip || '原地址'), v.dialMs > 0 ? ms(v.dialMs) : '—',
+    esc(v.ip || '原地址') + geoPanel.label(v.ip), v.dialMs > 0 ? ms(v.dialMs) : '—',
     v.error ? '—' : ms(v.statusMs),
     v.error ? `<span class="error">${esc(v.error)}</span>` :
-      v.selected ? badge('当前选中', 'good') : badge('可达', ''),
+      v.proxyOnly ? badge('仅代理接入', '') : v.selected ? badge('当前选中', 'good') : badge('可达', ''),
     time(v.checkedAt)
   ];
 }
 
 function renderTargets(reset) {
   if (reset) {
+    probePage = 0;
     targets = (saved.entries || []).flatMap(e => e.upstreams.map((up, index) => ({
       entry: e.name, index, protocol: e.protocol, up,
       proxy: (saved.egresses || []).find(p => p.name === up.egress)
@@ -724,11 +901,17 @@ function renderTargets(reset) {
     ).join('') : option('', '暂无可诊断的线路');
     resetTarget();
   }
+  const byTarget = new Map();
+  for (const v of saved.results || []) {
+    const key = JSON.stringify([v.entry, v.index]);
+    if (!byTarget.has(key)) byTarget.set(key, []);
+    byTarget.get(key).push(v);
+  }
   const rows = [];
   for (const item of targets) {
     const {entry, index, up} = item;
     const label = `${esc(entry)} · ${index + 1}<small>${esc(endpoint(up.host, up.port))}</small>`;
-    const results = (saved.results || []).filter(v => v.entry === entry && v.index === index);
+    const results = byTarget.get(JSON.stringify([entry, index])) || [];
     if (results.length) {
       for (const v of results) rows.push([label, esc(up.egress || '直连'), ...resultRow(v)]);
     } else {
@@ -736,13 +919,22 @@ function renderTargets(reset) {
     }
   }
   const headers = ['入口 / 上游', '出口', '候选 IP', '拨号', '总耗时', '探测结果', '检测时间'];
-  $('probeSummary').innerHTML = rows.length ? table(headers, rows, [3, 4, 6]) : empty('请先添加并保存一条线路。');
-  text('probeTime', `刷新于 ${time(Date.now())}`);
+  const size = listSize();
+  const pages = Math.max(1, Math.ceil(rows.length / size));
+  probePage = Math.min(pages - 1, probePage);
+  $('probePages').hidden = pages === 1;
+  $('probePrev').disabled = probePage === 0;
+  $('probeNext').disabled = probePage + 1 === pages;
+  text('probeCount', `第 ${probePage + 1} / ${pages} 页`);
+  const visible = rows.slice(probePage * size, (probePage + 1) * size);
+  $('probeSummary').innerHTML = rows.length ? table(headers, visible, [3, 4, 6]) : empty('请先添加并保存一条线路。');
+  text('probeTime', `${rows.length} 项 · ${time(probeRefreshedAt)} 刷新`);
 }
 
 function updateDiagControls() {
   for (const id of ['target', 'dns', 'probe', 'mtr']) $(id).disabled = diagnosing || !target();
   $('traceIP').disabled = diagnosing || !target() || !!target().proxy;
+  for (const button of $('diagMode').children) button.disabled = diagnosing;
 }
 
 function traceOptions(ips = []) {
@@ -770,6 +962,9 @@ function resetTarget() {
   text('diagNote', '');
   text('probeResults', '');
   const item = target();
+  text('targetInfo', item
+    ? `${item.entry} · ${endpoint(item.up.host, item.up.port)} · ${item.up.egress || '直连'}`
+    : '请先在“线路与出口”中添加并保存一条线路。');
   traceOptions();
   updateDiagControls();
   text('diagScope', !item ? '' : [
@@ -807,14 +1002,14 @@ async function diagnose(action) {
       $('traceResults').innerHTML = hops.length ? table(
         ['跳数', '主机', '未响应率', '发送', '最近', '平均', '最佳', '最差'],
         hops.map(h => [
-          count(h.ttl), esc(h.host), `${Number(h.loss).toFixed(1)}%`, count(h.sent),
+          count(h.ttl), esc(h.host) + geoPanel.label(h.host), `${Number(h.loss).toFixed(1)}%`, count(h.sent),
           ...[h.last, h.avg, h.best, h.worst].map(t => h.loss >= 100 ? '—' : ms(t))
         ]), [0, 2, 3, 4, 5, 6, 7]) : empty('未收到可显示的路径信息。');
     } else if (action === 'dns') {
       const ips = data.ips || [];
       traceOptions(ips);
       notice(statusId, `解析出 ${ips.length} 个地址 · ${ms(data.durationMs)}`);
-      $('probeResults').innerHTML = ips.length ? table(['DNS 地址'], ips.map(ip => [esc(ip)])) : empty('未找到可用 IP。');
+      $('probeResults').innerHTML = ips.length ? table(['DNS 地址'], ips.map(ip => [esc(ip) + geoPanel.label(ip)])) : empty('未找到可用 IP。');
     } else {
       const results = data.results || [];
       traceOptions(results.map(v => v.ip));
@@ -822,7 +1017,7 @@ async function diagnose(action) {
       $('probeResults').innerHTML = results.length ? table(
         ['候选 IP', '拨号', '总耗时', '结果', '检测时间', '操作'],
         results.map(v => [...resultRow(v), !v.error && !v.proxyOnly && v.ip
-          ? `<button data-pin="${esc(v.ip)}">写入草稿</button>` : '—']), [1, 2, 4, 5]) : empty('本次未返回测速数据。');
+          ? `<button data-pin="${esc(v.ip)}" aria-label="将 ${esc(v.ip)} 写入草稿">写入草稿</button>` : '—']), [1, 2, 4, 5]) : empty('本次未返回测速数据。');
       loadLines();
     }
   } catch (error) {
@@ -854,8 +1049,17 @@ $('probeResults').onclick = event => {
   renderLines();
   navigate('lines');
   notice('lineNote', `已将 ${ip} 写入 ${item.entry} 的上游 ${item.index + 1}，请确认后保存。`, 'pending');
-  document.querySelector(`[data-entry="${i}"] [data-up="${item.index}"] [name=ip]`).focus();
+  const field = document.querySelector(`[data-entry="${i}"] [data-up="${item.index}"] [name=ip]`);
+  revealEditor(field);
+  field.focus();
 };
+
+narrow.addEventListener('change', () => {
+  sessionPage = playerPage = probePage = 0;
+  renderSessions();
+  renderPlayers();
+  if (saved) renderTargets(false);
+});
 
 let timer;
 let pollID = 0;
@@ -891,6 +1095,7 @@ function login() {
     $('token').value = '';
     $('login').hidden = true;
     $('app').hidden = false;
+    geoPanel.refresh();
     renderStats(data);
     updateDiagControls();
     clearTimeout(timer);

@@ -134,7 +134,7 @@ func main() {
 			ApplyUserData: instance.ApplyManagedUserData,
 			IPPolicy:      policy,
 			IPPolicyPath:  policyPath,
-			ApplyIPPolicy: instance.ApplyIPPolicy,
+			PolicyStore:   instance.PolicyStore(),
 		}, userStore, instance.Stats(), instance.ApplyManagedUsers)
 		if err != nil {
 			panic(err)

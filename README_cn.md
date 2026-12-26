@@ -13,6 +13,8 @@
 
 一键搭建Minecraft加速IP软件，作者[B站@贴吧蜡油](https://space.bilibili.com/404017926 "点我前往空间")。
 
+在手机底部的「GeoIP」页，可一键下载、更新 DB-IP 国家库或城市库，查询 IPv4 / IPv6 归属地并检查访问规则。也可继续加载服务器已有的 MMDB。见[使用说明](docs/single-instance.zh-CN.md#geoip-与手机管理)。
+
 ## Feature Highlights
 
 - [x] ☝ 一键部署
