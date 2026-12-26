@@ -1,9 +1,11 @@
-# ZBProxy
+# Paperproxy
 [![FOSSA Status](https://app.fossa.com/api/projects/git%2Bgithub.com%2Flayou233%2FZBProxy.svg?type=small)](https://app.fossa.com/projects/git%2Bgithub.com%2Flayou233%2FZBProxy?ref=badge_small)
 [![Go Reference](https://pkg.go.dev/badge/github.com/layou233/zbproxy/v3.svg)](https://pkg.go.dev/github.com/layou233/zbproxy/v3)
 [![Go Report Card](https://goreportcard.com/badge/github.com/layou233/zbproxy/v3)](https://goreportcard.com/report/github.com/layou233/zbproxy/v3)  
 
 **English** | [**简体中文**](README_cn.md)
+
+Run multiple TCP or Minecraft listeners in a single process with a separate upstream list per port. Use native Shadowsocks or authenticated SOCKS5, compare DNS candidates over the chosen egress and pin an IP while keeping the Minecraft hostname. Set `ZBPROXY_WEB_TOKEN` to enable the [local panel](http://127.0.0.1:8080/). See the [two-port example](examples/single-instance.json) and [single-instance guide in Chinese](docs/single-instance.zh-CN.md).
 
 🚀 A simple, fast, high performance multipurpose TCP relay, primarily developed for building Hypixel reverse proxies.
 
@@ -63,8 +65,8 @@ Enabled panel users are also mirrored to the `user-uuids` list for
 
 ### Acceleration and resource controls
 
-- Linux and Android TCP relays prefer the kernel zero-copy path. Other platforms use a configurable
-  userspace relay buffer.
+- Compatible Linux and Android TCP relays prefer kernel zero-copy when live accounting is off.
+  With the panel enabled, incremental writes update byte counters during long sessions.
 - `RelayBufferSize` can be set on a service or outbound. The default is 16 KiB and the cap is 4 MiB.
 - `TCPNoDelay`, TCP Fast Open, MPTCP, TCP congestion control, keep-alive, `SO_MARK`, and a chosen
   source address are available through `SocketOptions`.
@@ -114,12 +116,11 @@ Enable the panel in `ZBProxy.json`. Tokens must contain at least 16 bytes. Bindi
 }
 ```
 
-The dashboard shows active connections, cumulative upload and download traffic, relay packet counts,
-a live connection chart, connection durations, and recent records. Users can be created, disabled, and deleted without restarting the
+The dashboard shows active connections, upload and download rates, relay write counts,
+durations, recent records and per-route summaries. Users can be created, disabled, and deleted without restarting the
 proxy. Each user receives a management ID and UUID in `DataDir/users.json`. Enabled users are
 mirrored to the managed `users` allowlist, which can be used with `NameAccess.ListTags: ["users"]`.
-For Docker access from the host, set `Listen` to `0.0.0.0:8080` and expose it only through a
-firewall or a trusted reverse proxy.
+The included Linux Compose file uses host networking, so the panel can stay on loopback.
 The WebUI currently serves HTTP and does not terminate TLS, so public deployments should put it
 behind an HTTPS reverse proxy.
 

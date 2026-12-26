@@ -12,7 +12,6 @@ import (
 	"github.com/layou233/zbproxy/v3/adapter"
 	"github.com/layou233/zbproxy/v3/common"
 	"github.com/layou233/zbproxy/v3/common/network"
-	"github.com/layou233/zbproxy/v3/common/network/socks"
 	"github.com/layou233/zbproxy/v3/common/proxyprotocol"
 	"github.com/layou233/zbproxy/v3/config"
 	"github.com/layou233/zbproxy/v3/protocol/minecraft"
@@ -57,6 +56,15 @@ func (o *Plain) Name() (name string) {
 	return
 }
 
+func (o *Plain) Egress() string {
+	o.access.RLock()
+	defer o.access.RUnlock()
+	if o.config.Dialer != "" {
+		return o.config.Dialer
+	}
+	return o.config.ProxyOptions.Type
+}
+
 func (o *Plain) RelayBufferSize() int {
 	o.access.RLock()
 	defer o.access.RUnlock()
@@ -86,14 +94,9 @@ func (o *Plain) PostInitialize(router adapter.Router, provider adapter.RouteReso
 	default:
 		return fmt.Errorf("invalid proxy protocol version: %v", o.config.ProxyProtocolVersion)
 	}
-	switch o.config.ProxyOptions.Type {
-	case "socks", "socks5", "socks4a", "socks4":
-		o.dialer = &socks.Client{
-			Dialer:  o.dialer,
-			Version: o.config.ProxyOptions.Type,
-			Network: o.config.ProxyOptions.Network,
-			Address: o.config.ProxyOptions.Address,
-		}
+	o.dialer, err = network.NewProxyDialer(o.dialer, o.config.ProxyOptions)
+	if err != nil {
+		return err
 	}
 	o.router = router
 	return nil

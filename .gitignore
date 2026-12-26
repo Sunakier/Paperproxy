@@ -1,3 +1,7 @@
 .idea/
 data/
 ZBProxy.json
+ZBProxy.json.bak
+.env
+tmp/
+bin/

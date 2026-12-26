@@ -20,7 +20,10 @@ RUN mkdir -p /data \
        go build -trimpath -ldflags="-X github.com/layou233/zbproxy/v3/version.CommitHash=${VERSION} -s -w -buildid=" \
        -o /out/zbproxy ./cmd/zbproxy
 
-FROM gcr.io/distroless/static-debian12:latest
+FROM debian:bookworm-slim
+# TCP path diagnostics use the packaged mtr-packet helper.
+RUN apt-get update && apt-get install -y --no-install-recommends mtr-tiny ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /data
 COPY --from=build /out/zbproxy /usr/local/bin/zbproxy

@@ -4,11 +4,12 @@ import (
 	"context"
 	"net"
 	"strconv"
-	"strings"
 	"syscall"
+
+	"github.com/layou233/zbproxy/v3/common/network/internal/dial"
 )
 
-var SystemDialer = &systemOutbound{}
+var SystemDialer = &systemOutbound{Dialer: net.Dialer{Timeout: dial.Timeout}}
 
 func NewSystemDialer(options *OutboundSocketOptions) Dialer {
 	if options == nil {
@@ -18,6 +19,7 @@ func NewSystemDialer(options *OutboundSocketOptions) Dialer {
 	out := &systemOutbound{
 		Dialer: net.Dialer{
 			Control: NewDialerControlFromOptions(options),
+			Timeout: dial.Timeout,
 		},
 	}
 	SetDialerTCPKeepAlive(&out.Dialer, options.KeepAliveConfig())
@@ -69,7 +71,15 @@ func (o *systemOutbound) DialContextWithSRV(ctx context.Context, network string,
 	default:
 		return nil, net.UnknownNetworkError(network)
 	}
-	domain, _, _ := strings.Cut(address, ":")
+	ctx, cancel := context.WithTimeout(ctx, dial.Timeout)
+	defer cancel()
+	domain, _, err := net.SplitHostPort(address)
+	if err != nil {
+		domain = address
+	}
+	if net.ParseIP(domain) != nil {
+		return o.DialContext(ctx, network, address)
+	}
 	_, srvResults, _ := net.DefaultResolver.LookupSRV(ctx, serviceName, proto, domain)
 	for _, result := range srvResults {
 		conn, err := o.DialContext(ctx, network, net.JoinHostPort(result.Target, strconv.Itoa(int(result.Port))))

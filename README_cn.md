@@ -1,9 +1,13 @@
-# ZBProxy
+# Paperproxy
 [![FOSSA Status](https://app.fossa.com/api/projects/git%2Bgithub.com%2Flayou233%2FZBProxy.svg?type=small)](https://app.fossa.com/projects/git%2Bgithub.com%2Flayou233%2FZBProxy?ref=badge_small)
 [![Go Reference](https://pkg.go.dev/badge/github.com/layou233/zbproxy/v3.svg)](https://pkg.go.dev/github.com/layou233/zbproxy/v3)
 [![Go Report Card](https://goreportcard.com/badge/github.com/layou233/zbproxy/v3)](https://goreportcard.com/report/github.com/layou233/zbproxy/v3)
 
 [**English**](README.md) | **简体中文**
+
+**[单实例上手指南](docs/single-instance.zh-CN.md)** · [双端口 SS / SOCKS5 示例](examples/single-instance.json)
+
+一个进程可管理多个监听端口。每个入口独立选择上游与代理出口，支持固定、轮询和测速优选。设置 `ZBPROXY_WEB_TOKEN` 后访问 [本机控制台](http://127.0.0.1:8080/)，即可管理线路、比较 DNS 结果、测量 Minecraft 状态并查看 MTR。
 
 🚀 一个简单、快速、高性能的多用途 TCP 中继，主要为搭建 Hypixel 加速 IP 而开发。
 
@@ -66,12 +70,12 @@ IP 白名单和主机名访问控制也使用同一套命名列表机制。`Matc
 
 ### 加速和资源控制
 
-- Linux 和 Android 上的 TCP 转发优先走内核零拷贝路径，其他平台使用可调的用户态缓冲区。
+- 未启用实时计量时，Linux 和 Android 的兼容 TCP 转发优先走内核快速路径。开启面板后按写入更新长连接流量。
 - `RelayBufferSize` 可以按服务或出站设置中继缓冲区，默认 16 KiB，最大 4 MiB。
 - `TCPNoDelay`、TCP Fast Open、MPTCP、TCP 拥塞控制、TCP 保活、SO_MARK 和指定出口地址
   都可以通过 `SocketOptions` 配置。
 - `MaxConnections` 可以限制单个监听服务的并发连接数，避免突发流量耗尽资源。
-- 支持 SOCKS4、SOCKS4a、SOCKS5、PROXY protocol、SRV 解析、Minecraft MOTD 和配置热重载。
+- 支持原生 Shadowsocks、SOCKS4、SOCKS4a、带可选认证的 SOCKS5、PROXY protocol、高级配置 SRV 解析、Minecraft MOTD 和配置热重载。
 
 ## Docker 一键部署
 
@@ -116,8 +120,8 @@ docker run -d --name paperproxy --restart unless-stopped \
 }
 ```
 
-打开 `/` 后输入 Token 即可查看实时连接数、上下行累计流量、包数、活动连接图表、连接时长和最近连接记录。
-容器内若要从宿主机访问，请把 `Listen` 改为 `0.0.0.0:8080`，并只通过防火墙或反向代理暴露它。
+打开 `/` 后输入 Token 即可查看实时连接数、上下行速率、复制次数、活动与历史连接及各线路汇总。复制次数不代表网络包数。
+仓库的 Linux Compose 使用 host 网络，可保留回环监听。桥接网络部署请单独配置端口映射与访问范围。
 WebUI 当前提供 HTTP，不负责 TLS 终止，公网部署应放在 HTTPS 反向代理之后。
 用户页面可以实时新建、停用和删除用户。每个用户会获得独立的管理 ID 和 UUID，并保存到
 `DataDir/users.json`。启用的用户会自动同步到名称白名单列表 `users`，出站配置可以使用

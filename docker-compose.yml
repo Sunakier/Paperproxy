@@ -7,8 +7,11 @@ services:
         VERSION: ${PAPERPROXY_VERSION:-local}
     restart: unless-stopped
     network_mode: host
+    cap_add:
+      - NET_RAW
     environment:
       ZBPROXY_CONFIG: /data/ZBProxy.json
-      ZBPROXY_LISTEN_PORT: "25560"
+      ZBPROXY_WEB_TOKEN: "${ZBPROXY_WEB_TOKEN:-}"
+      ZBPROXY_LISTEN_PORT: "${ZBPROXY_LISTEN_PORT:-25560}"
     volumes:
       - ./data:/data

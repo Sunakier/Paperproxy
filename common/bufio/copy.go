@@ -22,9 +22,9 @@ func CopyConnWithBuffer(remote net.Conn, local net.Conn, bufferSize int) error {
 	return CopyConnWithBufferAndTracker(remote, local, bufferSize, nil)
 }
 
-// ByteTracker receives bytes sent from the local side to the remote side and
-// vice versa. It is deliberately a small interface so the relay package does
-// not depend on the statistics implementation.
+// ByteTracker counts completed writes, not TCP or Minecraft packets. A tracker
+// can optionally implement LiveAccounting() bool to allow delayed accounting
+// on platforms with a zero-copy path.
 type ByteTracker interface {
 	AddUpload(int64)
 	AddDownload(int64)
@@ -36,22 +36,35 @@ type ByteTracker interface {
 // accounting for the administration panel.
 func CopyConnWithBufferAndTracker(remote net.Conn, local net.Conn, bufferSize int, tracker ByteTracker) error {
 	bufferSize = normalizeBufferSize(bufferSize)
+	// Closing a CachedConn releases its read buffer. Only the reader may do
+	// that while the opposite direction interrupts it by closing the socket.
+	remoteSocket, localSocket := remote, local
+	if cached, ok := remote.(*CachedConn); ok {
+		remoteSocket = cached.Conn
+		defer cached.Release()
+	}
+	if cached, ok := local.(*CachedConn); ok {
+		localSocket = cached.Conn
+		defer cached.Release()
+	}
 	done := make(chan struct{})
 	var errLocal, errRemote error
 	go func() {
-		buffer := buf.NewSize(bufferSize)
-		_, errRemote = copyBuffer(local, remote, buffer, tracker, false)
-		buffer.Release()
-		local.Close()
+		_, errRemote = copyBuffer(local, remote, nil, bufferSize, tracker, false)
+		localSocket.Close()
 		close(done)
 	}()
-	buffer := buf.NewSize(bufferSize)
-	_, errLocal = copyBuffer(remote, local, buffer, tracker, true)
-	buffer.Release()
-	remote.Close()
+	_, errLocal = copyBuffer(remote, local, nil, bufferSize, tracker, true)
+	remoteSocket.Close()
 	<-done
-	if errLocal != nil || errRemote != nil {
+	if errLocal != nil && errRemote != nil {
 		return fmt.Errorf("relay connections: download: %w | upload: %w", errRemote, errLocal)
+	}
+	if errLocal != nil {
+		return fmt.Errorf("relay connections: upload: %w", errLocal)
+	}
+	if errRemote != nil {
+		return fmt.Errorf("relay connections: download: %w", errRemote)
 	}
 	return nil
 }
@@ -76,10 +89,23 @@ func Copy(destination io.Writer, source io.Reader) (written int64, err error) {
 }
 
 func CopyBuffer(destination io.Writer, source io.Reader, buffer *buf.Buffer) (written int64, err error) {
-	return copyBuffer(destination, source, buffer, nil, false)
+	return copyBuffer(destination, source, buffer, defaultRelayBufferSize, nil, false)
 }
 
-func copyBuffer(destination io.Writer, source io.Reader, buffer *buf.Buffer, tracker ByteTracker, upload bool) (written int64, err error) {
+func trackWrite(tracker ByteTracker, n int64, upload bool) {
+	if tracker == nil || n <= 0 {
+		return
+	}
+	if upload {
+		tracker.AddUpload(n)
+		tracker.AddUploadPacket()
+	} else {
+		tracker.AddDownload(n)
+		tracker.AddDownloadPacket()
+	}
+}
+
+func copyBuffer(destination io.Writer, source io.Reader, buffer *buf.Buffer, bufferSize int, tracker ByteTracker, upload bool) (written int64, err error) {
 	for {
 		destination, source = common.UnwrapWriter(destination), common.UnwrapReader(source)
 		if cachedConn, isSourceCachedConn := source.(*CachedConn); isSourceCachedConn {
@@ -88,49 +114,38 @@ func copyBuffer(destination io.Writer, source io.Reader, buffer *buf.Buffer, tra
 				cachedConn.Release()
 				continue
 			}
-			written, err = cachedConn.cache.WriteTo(destination)
-			if tracker != nil {
-				if written > 0 {
-					if upload {
-						tracker.AddUploadPacket()
-					} else {
-						tracker.AddDownloadPacket()
-					}
-				}
-				if upload {
-					tracker.AddUpload(written)
-				} else {
-					tracker.AddDownload(written)
-				}
+			// Buffer.WriteTo does not consume its input. Advance explicitly so
+			// sniffed bytes are relayed once, including on a short write.
+			n, writeErr := cachedConn.cache.WriteTo(destination)
+			cachedConn.cache.Advance(int(n))
+			written += n
+			trackWrite(tracker, n, upload)
+			if writeErr != nil {
+				return written, writeErr
 			}
-			if err != nil {
-				return
+			if !cachedConn.cache.IsEmpty() {
+				return written, io.ErrShortWrite
 			}
+			source = cachedConn.Conn
+			cachedConn.Release()
 			continue
 		}
 		break
 	}
-	if runtime.GOOS == "linux" || runtime.GOOS == "android" { // Linux optimizations
+	// io.Copy returns its byte count only at EOF. Live trackers need incremental
+	// updates. Keep the fast path for headless collectors and nil trackers.
+	live := tracker != nil
+	if policy, ok := tracker.(interface{ LiveAccounting() bool }); ok {
+		live = policy.LiveAccounting()
+	}
+	if !live && (runtime.GOOS == "linux" || runtime.GOOS == "android") {
 		if destinationTCPConn, isDestinationTCP := destination.(*net.TCPConn); isDestinationTCP {
 			switch typedSource := source.(type) {
 			case *net.TCPConn, *net.UnixConn, *os.File:
-				var _written int64
-				_written, err = io.Copy(destinationTCPConn, typedSource)
-				written += _written
-				if tracker != nil {
-					if _written > 0 {
-						if upload {
-							tracker.AddUploadPacket()
-						} else {
-							tracker.AddDownloadPacket()
-						}
-					}
-					if upload {
-						tracker.AddUpload(_written)
-					} else {
-						tracker.AddDownload(_written)
-					}
-				}
+				var n int64
+				n, err = io.Copy(destinationTCPConn, typedSource)
+				written += n
+				trackWrite(tracker, n, upload)
 				switch common.Unwrap(err) {
 				case io.EOF, net.ErrClosed:
 					err = nil
@@ -140,7 +155,7 @@ func copyBuffer(destination io.Writer, source io.Reader, buffer *buf.Buffer, tra
 		}
 	}
 	if buffer == nil {
-		buffer = buf.NewSize(16 * 1024)
+		buffer = buf.NewSize(bufferSize)
 		defer buffer.Release()
 	}
 	for {
@@ -151,20 +166,7 @@ func copyBuffer(destination io.Writer, source io.Reader, buffer *buf.Buffer, tra
 		if nRead > 0 {
 			nWrite, errWrite = buffer.WriteTo(destination)
 			written += nWrite
-			if tracker != nil {
-				if nWrite > 0 {
-					if upload {
-						tracker.AddUploadPacket()
-					} else {
-						tracker.AddDownloadPacket()
-					}
-				}
-				if upload {
-					tracker.AddUpload(nWrite)
-				} else {
-					tracker.AddDownload(nWrite)
-				}
-			}
+			trackWrite(tracker, nWrite, upload)
 			if errWrite != nil {
 				return written, errWrite
 			}

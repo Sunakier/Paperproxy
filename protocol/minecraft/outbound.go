@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/layou233/zbproxy/v3/adapter"
 	"github.com/layou233/zbproxy/v3/common"
@@ -20,7 +21,6 @@ import (
 	"github.com/layou233/zbproxy/v3/common/bufio"
 	"github.com/layou233/zbproxy/v3/common/mcprotocol"
 	"github.com/layou233/zbproxy/v3/common/network"
-	"github.com/layou233/zbproxy/v3/common/network/socks"
 	"github.com/layou233/zbproxy/v3/common/proxyprotocol"
 	"github.com/layou233/zbproxy/v3/common/set"
 	"github.com/layou233/zbproxy/v3/config"
@@ -42,7 +42,7 @@ type Outbound struct {
 	hostnameAccessLists []set.StringSet
 	nameAccessLists     []set.StringSet
 	uuidAccessLists     []set.StringSet
-	onlineCount         atomic.Int32
+	onlineCount         *atomic.Int32
 }
 
 var (
@@ -55,10 +55,18 @@ func NewOutbound(logger *log.Logger, newConfig *config.Outbound) (*Outbound, err
 		return nil, errors.New("not Minecraft outbound config")
 	}
 	outbound := &Outbound{
-		logger: logger,
-		config: newConfig,
+		onlineCount: &atomic.Int32{},
+		logger:      logger,
+		config:      newConfig,
 	}
 	return outbound, nil
+}
+
+// ReuseOnlineCount is called only before this outbound is published.
+func (o *Outbound) ReuseOnlineCount(previous *Outbound) {
+	if previous != nil {
+		o.onlineCount = previous.onlineCount
+	}
 }
 
 func (o *Outbound) Name() (name string) {
@@ -115,8 +123,12 @@ func (o *Outbound) PostInitialize(router adapter.Router, provider adapter.RouteR
 		case map[string]any:
 			convertedSamples = make([]playerSample, 0, len(samples))
 			for uuid, name := range samples {
+				player, ok := name.(string)
+				if !ok {
+					return errors.New("invalid sample name")
+				}
 				convertedSamples = append(convertedSamples, playerSample{
-					Name: name.(string),
+					Name: player,
 					ID:   uuid,
 				})
 			}
@@ -126,6 +138,10 @@ func (o *Outbound) PostInitialize(router adapter.Router, provider adapter.RouteR
 			var u [16]byte
 			var dst [36]byte
 			for i, sample := range samples {
+				player, ok := sample.(string)
+				if !ok {
+					return errors.New("invalid sample name")
+				}
 				// generate random UUID with ZBProxy signature
 				fastrand.Read(u[:])
 				u[0] = byte(i)
@@ -153,7 +169,7 @@ func (o *Outbound) PostInitialize(router adapter.Router, provider adapter.RouteR
 				}
 
 				convertedSamples = append(convertedSamples, playerSample{
-					Name: sample.(string),
+					Name: player,
 					ID:   string(dst[:]),
 				})
 			}
@@ -182,14 +198,9 @@ func (o *Outbound) PostInitialize(router adapter.Router, provider adapter.RouteR
 	default:
 		return fmt.Errorf("invalid proxy protocol version: %v", o.config.ProxyProtocolVersion)
 	}
-	switch o.config.ProxyOptions.Type {
-	case "socks", "socks5", "socks4a", "socks4":
-		o.dialer = &socks.Client{
-			Dialer:  o.dialer,
-			Version: o.config.ProxyOptions.Type,
-			Network: o.config.ProxyOptions.Network,
-			Address: o.config.ProxyOptions.Address,
-		}
+	o.dialer, err = network.NewProxyDialer(o.dialer, o.config.ProxyOptions)
+	if err != nil {
+		return err
 	}
 	o.router = router
 	return nil
@@ -213,10 +224,24 @@ func (o *Outbound) connectServer(ctx context.Context, metadata *adapter.Metadata
 		metadata.DestinationPort = o.config.TargetPort
 	}
 	destinationAddress := net.JoinHostPort(metadata.DestinationHostname, strconv.FormatUint(uint64(metadata.DestinationPort), 10))
-	if !o.config.Minecraft.IgnoreSRVRedirect {
+	if metadata.Line == nil && !o.config.Minecraft.IgnoreSRVRedirect {
 		metadata.SRV = minecraftSRV
 	}
-	conn, err := adapter.DialContextWithMetadata(o.dialer, ctx, "tcp", destinationAddress, metadata)
+
+	var conn net.Conn
+	var err error
+	start := time.Now()
+	if choice := metadata.Line; choice != nil {
+		conn, err = choice.Dialer.DialContext(ctx, "tcp", choice.Address)
+	} else {
+		egress := o.config.ProxyOptions.Type
+		if o.config.Dialer != "" {
+			egress = o.config.Dialer
+		}
+		metadata.Stats.SetRoute(o.config.Name, destinationAddress, egress)
+		conn, err = adapter.DialContextWithMetadata(o.dialer, ctx, "tcp", destinationAddress, metadata)
+	}
+	metadata.Stats.SetDial(time.Since(start), err)
 	if err != nil {
 		return nil, err
 	}
@@ -256,6 +281,19 @@ func (o *Outbound) InjectConnection(ctx context.Context, conn *bufio.CachedConn,
 	}
 	o.access.RLock()
 
+	if choice := metadata.Line; choice != nil {
+		metadata.Stats.SetRoute(o.config.Name, choice.Address, choice.Egress)
+	} else {
+		metadata.Stats.SetRoute(o.config.Name, "", "")
+	}
+	switch metadata.Minecraft.NextState {
+	case mcprotocol.IntentStatus:
+		metadata.Stats.SetKind("status")
+	case mcprotocol.IntentLogin:
+		metadata.Stats.SetKind("login")
+	case mcprotocol.IntentTransfer:
+		metadata.Stats.SetKind("transfer")
+	}
 	if o.config.Minecraft.HostnameAccess.Mode != access.DefaultMode {
 		hostnameClean := metadata.Minecraft.CleanOriginDestination()
 		if !access.CheckWithOptions(o.hostnameAccessLists, o.config.Minecraft.HostnameAccess.Mode, hostnameClean,
@@ -278,7 +316,7 @@ func (o *Outbound) InjectConnection(ctx context.Context, conn *bufio.CachedConn,
 			o.access.RUnlock()
 			return common.Cause("skip status request: ", err)
 		}
-		if o.config.Minecraft.MotdFavicon == "" && o.config.Minecraft.MotdDescription == "" {
+		if metadata.Line == nil && o.config.Minecraft.MotdFavicon == "" && o.config.Minecraft.MotdDescription == "" {
 			// directly proxy MOTD from server
 			var remoteConn net.Conn
 			remoteConn, err = o.connectServer(ctx, metadata)
@@ -327,12 +365,27 @@ func (o *Outbound) InjectConnection(ctx context.Context, conn *bufio.CachedConn,
 			buffer.Release()
 			if err != nil {
 				o.access.RUnlock()
+				remoteConn.Close()
 				return common.Cause("request remote MOTD: ", err)
 			}
 			o.access.RUnlock()
 			return bufio.CopyConnWithBufferAndTracker(remoteConn, conn, relayBufferSize(metadata.RelayBufferSize, o.config.RelayBufferSize), metadata.Stats)
 		} else {
-			motd := generateMOTD(metadata.Minecraft.ProtocolVersion, o.config, &o.onlineCount)
+			var motd []byte
+			if choice := metadata.Line; choice != nil {
+				start := time.Now()
+				var dial time.Duration
+				motd, dial, err = choice.Status(ctx, metadata.Minecraft.ProtocolVersion)
+				metadata.Stats.SetDial(dial, err)
+				metadata.Stats.SetStatus(time.Since(start), dial == 0 && err == nil)
+				if err != nil {
+					o.access.RUnlock()
+					return common.Cause("query upstream status: ", err)
+				}
+			} else {
+				motd = generateMOTD(metadata.Minecraft.ProtocolVersion, o.config, o.onlineCount)
+			}
+			_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 			buffer := buf.New()
 			buffer.Reset(mcprotocol.MaxVarIntLen)
 			buffer.WriteByte(0) // Client bound : Status Response
@@ -349,9 +402,10 @@ func (o *Outbound) InjectConnection(ctx context.Context, conn *bufio.CachedConn,
 				return common.Cause("respond MOTD: ", err)
 			}
 
+			metadata.Stats.AddDownload(int64(len(motd)))
 			switch o.config.Minecraft.PingMode {
 			case pingModeDisconnect:
-				// do nothing and disconnect
+				buffer.Release()
 			case pingMode0ms:
 				buffer.WriteByte(1)  // Client bound : Ping Response
 				buffer.WriteZeroN(8) // size of int64 timestamp
@@ -490,6 +544,7 @@ func (o *Outbound) InjectConnection(ctx context.Context, conn *bufio.CachedConn,
 		mcprotocol.AppendPacketLength(buffer, buffer.Len())
 		// write handshake and login packet
 		cache := conn.Cache()
+
 		vector := net.Buffers{buffer.Bytes(), cache.Bytes()}
 		_, err = vector.WriteTo(serverConn)
 		buffer.Release()
@@ -498,6 +553,7 @@ func (o *Outbound) InjectConnection(ctx context.Context, conn *bufio.CachedConn,
 			serverConn.Close()
 			return common.Cause("server handshake: ", err)
 		}
+		metadata.Stats.AddUpload(int64(cache.Len()))
 		cache.Advance(cache.Len()) // all written
 		o.logger.Info().Str("id", metadata.ConnectionID).Str("outbound", o.config.Name).
 			Str("player", metadata.Minecraft.PlayerName).Msg("Created Minecraft connection")

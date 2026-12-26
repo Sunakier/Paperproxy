@@ -25,7 +25,7 @@ type Service struct {
 	Minecraft           *MinecraftService             `json:",omitempty"`
 	TLSSniffing         *tlsSniffing                  `json:",omitempty"`
 	SocketOptions       *network.InboundSocketOptions `json:",omitempty"`
-	Outbound            proxyOptions                  `json:",omitempty"`
+	Outbound            ProxyOptions                  `json:",omitempty"`
 }
 
 type access struct {
@@ -69,6 +69,14 @@ func (s *Service) Validate() error {
 	if err := s.IPAccess.validate(s.Name + " IPAccess"); err != nil {
 		return err
 	}
+	if s.Outbound != (ProxyOptions{}) {
+		if s.Minecraft == nil {
+			return fmt.Errorf("service %q: use Outbounds[].ProxyOptions for routed services", s.Name)
+		}
+		if err := network.ValidateProxyOptions(s.Outbound); err != nil {
+			return fmt.Errorf("service %q Outbound: %w", s.Name, err)
+		}
+	}
 	if s.Minecraft != nil {
 		if err := s.Minecraft.HostnameAccess.validate(s.Name + " Minecraft.HostnameAccess"); err != nil {
 			return err
@@ -106,8 +114,4 @@ type tlsSniffing struct {
 	SNIAllowListTags []string `json:",omitempty"`
 }
 
-type proxyOptions struct {
-	Type    string `json:",omitempty"`
-	Network string `json:",omitempty"`
-	Address string `json:",omitempty"`
-}
+type ProxyOptions = network.ProxyOptions

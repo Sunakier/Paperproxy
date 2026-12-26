@@ -2,8 +2,8 @@ package network
 
 import "net"
 
-// SetTCPNoDelay applies the low-latency TCP setting when conn is a TCP
-// connection. Non-TCP transports are intentionally left untouched.
+// SetTCPNoDelay explicitly requests low-latency TCP when enabled. Otherwise
+// keep Go's TCP_NODELAY default (on) for both accepted and dialed sockets.
 func SetTCPNoDelay(conn net.Conn, enabled bool) error {
 	if !enabled {
 		return nil

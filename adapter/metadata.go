@@ -2,6 +2,7 @@ package adapter
 
 import (
 	"encoding/hex"
+	"github.com/layou233/zbproxy/v3/lines"
 	"net/netip"
 	"strconv"
 	"strings"
@@ -28,6 +29,7 @@ type Metadata struct {
 	DestinationPort     uint16
 	RelayBufferSize     int
 	Stats               *stats.Tracker
+	Line                *lines.Choice
 	SRV                 *SRVMetadata
 	Minecraft           *MinecraftMetadata
 	TLS                 *TLSMetadata

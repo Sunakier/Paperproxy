@@ -10,6 +10,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/layou233/zbproxy/v3/common/access"
@@ -17,6 +18,7 @@ import (
 )
 
 type ServerConfig struct {
+	Lines         LineController
 	Listen        string
 	Token         string
 	Reload        func() bool
@@ -28,6 +30,7 @@ type ServerConfig struct {
 }
 
 type Server struct {
+	policyMu      sync.Mutex
 	config        ServerConfig
 	users         *UserStore
 	statistics    *stats.Collector
@@ -69,6 +72,11 @@ func NewServer(config ServerConfig, users *UserStore, statistics *stats.Collecto
 		applyIPPolicy: config.ApplyIPPolicy,
 	}
 	mux := http.NewServeMux()
+	registerPanelAssets(mux)
+	mux.HandleFunc("/api/lines", server.handleLines)
+	mux.HandleFunc("/api/lines/dns", server.handleDiagnostics)
+	mux.HandleFunc("/api/lines/probe", server.handleDiagnostics)
+	mux.HandleFunc("/api/lines/mtr", server.handleDiagnostics)
 	mux.HandleFunc("/", server.handleIndex)
 	mux.HandleFunc("/api/health", server.handleHealth)
 	mux.HandleFunc("/api/users", server.handleUsers)
@@ -114,6 +122,7 @@ func (s *Server) handleIndex(writer http.ResponseWriter, request *http.Request) 
 		http.NotFound(writer, request)
 		return
 	}
+	writer.Header().Set("Cache-Control", "no-cache")
 	writer.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = writer.Write(indexHTML)
 }
@@ -220,7 +229,7 @@ func (s *Server) handleStats(writer http.ResponseWriter, request *http.Request) 
 		writeError(writer, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	writeJSON(writer, http.StatusOK, s.statistics.Snapshot())
+	writeJSON(writer, http.StatusOK, s.statistics.SnapshotWithRecords(request.URL.Query().Get("view") != "active"))
 }
 
 func (s *Server) handleStatsStream(writer http.ResponseWriter, request *http.Request) {
@@ -296,6 +305,8 @@ func (s *Server) handleAccess(writer http.ResponseWriter, request *http.Request)
 	if !s.requireAuth(writer, request) {
 		return
 	}
+	s.policyMu.Lock()
+	defer s.policyMu.Unlock()
 	switch request.Method {
 	case http.MethodGet:
 		writeJSON(writer, http.StatusOK, s.ipPolicy)
@@ -317,6 +328,9 @@ func (s *Server) handleAccess(writer http.ResponseWriter, request *http.Request)
 		}
 		if s.ipPolicyPath != "" {
 			if err := SaveIPPolicy(s.ipPolicyPath, policy); err != nil {
+				if s.applyIPPolicy != nil {
+					_ = s.applyIPPolicy(s.ipPolicy)
+				}
 				writeError(writer, http.StatusInternalServerError, err.Error())
 				return
 			}
@@ -358,9 +372,7 @@ func (s *Server) requireAuth(writer http.ResponseWriter, request *http.Request) 
 	if strings.HasPrefix(token, "Bearer ") {
 		token = strings.TrimSpace(strings.TrimPrefix(token, "Bearer "))
 	}
-	if token == "" {
-		token = request.URL.Query().Get("token")
-	}
+
 	if subtle.ConstantTimeCompare([]byte(token), []byte(s.config.Token)) == 1 {
 		return true
 	}

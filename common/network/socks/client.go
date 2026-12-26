@@ -8,11 +8,11 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/layou233/zbproxy/v3/common/network"
+	"github.com/layou233/zbproxy/v3/common/network/internal/dial"
 )
 
 type Client struct {
-	Dialer             network.Dialer
+	Dialer             dial.Dialer
 	Version            string
 	Network            string
 	Address            string
@@ -25,7 +25,7 @@ type Client struct {
 // socks(5)://username:password@127.0.0.1:1080
 //
 // socks4(a)://userid@127.0.0.1:1080
-func NewClientFromURL(dialer network.Dialer, s string) (*Client, error) {
+func NewClientFromURL(dialer dial.Dialer, s string) (*Client, error) {
 	u, err := url.Parse(s)
 	if err != nil {
 		return nil, err
@@ -51,34 +51,40 @@ func NewClientFromURL(dialer network.Dialer, s string) (*Client, error) {
 }
 
 func (c *Client) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
-	conn, err := c.Dialer.DialContext(ctx, c.Network, c.Address)
-	if err != nil {
-		return nil, fmt.Errorf("socks: fail to dial to SOCKS server: %v", err)
+	switch network {
+	case "tcp", "tcp4", "tcp6":
+	default:
+		return nil, net.UnknownNetworkError(network)
 	}
-	if err = c.Handshake(conn, conn, network, address); err != nil {
-		conn.Close()
-		return nil, err
+	proxyNetwork := c.Network
+	if proxyNetwork == "" {
+		proxyNetwork = "tcp"
 	}
-	return conn, nil
+	return dial.Proxy(ctx, c.Dialer, proxyNetwork, c.Address, func(ctx context.Context, conn net.Conn) (net.Conn, error) {
+		return conn, c.handshake(ctx, conn, conn, network, address)
+	})
 }
 
 func (c *Client) Handshake(r io.Reader, w io.Writer, network, address string) error {
+	return c.handshake(context.Background(), r, w, network, address)
+}
+
+func (c *Client) handshake(ctx context.Context, r io.Reader, w io.Writer, network, address string) error {
 	switch c.GetVersion() {
 	case "5":
 		return c.handshake5(r, w, network, address)
 	case "4a":
 		return c.handshake4A(r, w, address)
 	case "4":
-		return c.handshake4(r, w, address)
+		return c.handshake4(ctx, r, w, address)
 	}
 	return fmt.Errorf("socks: unknown SOCKS version: %v", c.Version)
 }
 
 func (c *Client) GetVersion() string {
-	c.Version = strings.ToLower(c.Version)
-	switch c.Version {
+	switch version := strings.ToLower(c.Version); version {
 	case "5", "4a", "4":
-		return c.Version
+		return version
 	case "", "socks", "socks5":
 		return "5"
 	case "socks4a":

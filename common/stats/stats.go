@@ -3,11 +3,7 @@
 package stats
 
 import (
-	"bufio"
-	"encoding/json"
-	"errors"
 	"os"
-	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -28,6 +24,14 @@ type ConnectionSnapshot struct {
 	RemoteAddr  string    `json:"remoteAddr"`
 	Username    string    `json:"username,omitempty"`
 	UUID        string    `json:"uuid,omitempty"`
+	Outbound    string    `json:"outbound"`
+	Upstream    string    `json:"upstream"`
+	Egress      string    `json:"egress"`
+	DialMS      float64   `json:"dialMs"`
+	StatusMS    float64   `json:"statusMs,omitempty"`
+	Cached      bool      `json:"cached,omitempty"`
+	Kind        string    `json:"kind"`
+	Error       string    `json:"error"`
 	StartedAt   time.Time `json:"startedAt"`
 	BytesUp     int64     `json:"bytesUp"`
 	BytesDown   int64     `json:"bytesDown"`
@@ -41,6 +45,14 @@ type Record struct {
 	RemoteAddr  string    `json:"remoteAddr"`
 	Username    string    `json:"username,omitempty"`
 	UUID        string    `json:"uuid,omitempty"`
+	Outbound    string    `json:"outbound"`
+	Upstream    string    `json:"upstream"`
+	Egress      string    `json:"egress"`
+	DialMS      float64   `json:"dialMs"`
+	StatusMS    float64   `json:"statusMs,omitempty"`
+	Cached      bool      `json:"cached,omitempty"`
+	Kind        string    `json:"kind"`
+	Error       string    `json:"error"`
 	StartedAt   time.Time `json:"startedAt"`
 	EndedAt     time.Time `json:"endedAt"`
 	DurationMS  int64     `json:"durationMs"`
@@ -60,21 +72,26 @@ type Snapshot struct {
 	TotalPacketsDown  uint64               `json:"totalPacketsDown"`
 	Active            []ConnectionSnapshot `json:"active"`
 	Recent            []Record             `json:"recent"`
+	RecordError       string               `json:"recordError,omitempty"`
+	RecordWriteErrors uint64               `json:"recordWriteErrors"`
+	InvalidRecords    uint64               `json:"invalidRecords"`
 }
 
 // Tracker is attached to one inbound connection. It is safe to update from
 // both relay goroutines.
 type Tracker struct {
-	info        ConnectionInfo
-	identityMu  sync.RWMutex
-	username    string
-	uuid        string
+	mu          sync.RWMutex
+	info        ConnectionSnapshot
+	live        bool
 	upload      atomic.Int64
 	download    atomic.Int64
 	packetsUp   atomic.Uint64
 	packetsDown atomic.Uint64
-	ended       atomic.Bool
 }
+
+// LiveAccounting is fixed at Begin. When the panel has enabled traffic
+// records, the relay must publish incremental bytes even on long connections.
+func (t *Tracker) LiveAccounting() bool { return t != nil && t.live }
 
 func (t *Tracker) AddUpload(n int64) {
 	if t != nil && n > 0 {
@@ -104,115 +121,87 @@ func (t *Tracker) SetIdentity(username, uuid string) {
 	if t == nil {
 		return
 	}
-	t.identityMu.Lock()
-	t.username = username
-	t.uuid = uuid
-	t.identityMu.Unlock()
+	t.mu.Lock()
+	t.info.Username, t.info.UUID = username, uuid
+	t.mu.Unlock()
 }
 
 func (t *Tracker) SetRemoteAddr(remoteAddr string) {
 	if t == nil {
 		return
 	}
-	t.identityMu.Lock()
+	t.mu.Lock()
 	t.info.RemoteAddr = remoteAddr
-	t.identityMu.Unlock()
+	t.mu.Unlock()
+}
+
+func (t *Tracker) SetRoute(outbound, upstream, egress string) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	t.info.Outbound, t.info.Upstream, t.info.Egress = outbound, upstream, egress
+	t.mu.Unlock()
+}
+
+// SetDial records the latest attempt. Callers must pass a credential-free error
+// because this string is displayed to operators and persisted in JSONL.
+func (t *Tracker) SetDial(duration time.Duration, err error) {
+	if t == nil {
+		return
+	}
+	var message string
+	if err != nil {
+		message = err.Error()
+	}
+	t.mu.Lock()
+	t.info.DialMS, t.info.Error = float64(duration)/float64(time.Millisecond), message
+	t.mu.Unlock()
+}
+
+func (t *Tracker) SetStatus(elapsed time.Duration, cached bool) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	t.info.StatusMS, t.info.Cached = float64(elapsed)/float64(time.Millisecond), cached
+	t.mu.Unlock()
+}
+
+func (t *Tracker) SetKind(kind string) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	t.info.Kind = kind
+	t.mu.Unlock()
 }
 
 func (t *Tracker) snapshot() ConnectionSnapshot {
-	t.identityMu.RLock()
-	username, uuid, remoteAddr := t.username, t.uuid, t.info.RemoteAddr
-	t.identityMu.RUnlock()
-	return ConnectionSnapshot{
-		ID:          t.info.ID,
-		Service:     t.info.Service,
-		RemoteAddr:  remoteAddr,
-		Username:    username,
-		UUID:        uuid,
-		StartedAt:   t.info.StartedAt,
-		BytesUp:     t.upload.Load(),
-		BytesDown:   t.download.Load(),
-		PacketsUp:   t.packetsUp.Load(),
-		PacketsDown: t.packetsDown.Load(),
-	}
+	t.mu.RLock()
+	info := t.info
+	t.mu.RUnlock()
+	info.BytesUp, info.BytesDown = t.upload.Load(), t.download.Load()
+	info.PacketsUp, info.PacketsDown = t.packetsUp.Load(), t.packetsDown.Load()
+	return info
 }
 
 type Collector struct {
-	mu               sync.RWMutex
-	active           map[string]*Tracker
-	recent           []Record
-	recordFile       *os.File
-	recordPath       string
-	sequence         atomic.Uint64
-	total            atomic.Uint64
-	totalUpload      atomic.Int64
-	totalDownload    atomic.Int64
-	totalPacketsUp   atomic.Uint64
-	totalPacketsDown atomic.Uint64
+	// fileMu serializes record commits, reloads and closes. Never take it
+	// while holding mu. Snapshot and Begin need only the in-memory lock.
+	fileMu            sync.Mutex
+	mu                sync.RWMutex
+	active            map[string]*Tracker
+	sequence          uint64
+	history           history
+	recordFile        *os.File
+	needSeparator     bool
+	recordError       string
+	recordWriteErrors uint64
 }
 
 func NewCollector() *Collector {
 	return &Collector{active: make(map[string]*Tracker)}
-}
-
-// SetRecordPath enables append-only JSONL records. Existing records are loaded
-// into the in-memory recent window when the file is present.
-func (c *Collector) SetRecordPath(path string) error {
-	if c == nil {
-		return errors.New("nil stats collector")
-	}
-	path = filepath.Clean(path)
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.recordFile != nil {
-		_ = c.recordFile.Close()
-		c.recordFile = nil
-	}
-	c.recordPath = ""
-	if path == "." || path == "" {
-		return nil
-	}
-	c.recent = nil
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
-		return err
-	}
-	if err := c.loadRecordsLocked(path); err != nil {
-		return err
-	}
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0640)
-	if err != nil {
-		return err
-	}
-	c.recordFile = file
-	c.recordPath = path
-	return nil
-}
-
-func (c *Collector) loadRecordsLocked(path string) error {
-	file, err := os.Open(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	defer file.Close()
-	scanner := bufio.NewScanner(file)
-	for scanner.Scan() {
-		var record Record
-		if json.Unmarshal(scanner.Bytes(), &record) == nil {
-			c.total.Add(1)
-			c.totalUpload.Add(record.BytesUp)
-			c.totalDownload.Add(record.BytesDown)
-			c.totalPacketsUp.Add(record.PacketsUp)
-			c.totalPacketsDown.Add(record.PacketsDown)
-			c.recent = append(c.recent, record)
-			if len(c.recent) > recentRecordLimit {
-				c.recent = c.recent[len(c.recent)-recentRecordLimit:]
-			}
-		}
-	}
-	return scanner.Err()
 }
 
 func (c *Collector) Begin(info ConnectionInfo) *Tracker {
@@ -222,19 +211,26 @@ func (c *Collector) Begin(info ConnectionInfo) *Tracker {
 	if info.StartedAt.IsZero() {
 		info.StartedAt = time.Now().UTC()
 	}
-	if info.ID == "" {
-		info.ID = "connection-" + formatSequence(c.sequence.Add(1))
-	}
-	tracker := &Tracker{info: info}
 	c.mu.Lock()
+	defer c.mu.Unlock()
+	// A caller-provided ID may collide. Never evict a live connection.
+	for info.ID == "" || c.active[info.ID] != nil {
+		c.sequence++
+		info.ID = "connection-" + formatSequence(c.sequence)
+	}
+	tracker := &Tracker{
+		live: c.recordFile != nil,
+		info: ConnectionSnapshot{
+			ID: info.ID, Service: info.Service,
+			RemoteAddr: info.RemoteAddr, StartedAt: info.StartedAt,
+		},
+	}
 	c.active[info.ID] = tracker
-	c.mu.Unlock()
-	c.total.Add(1)
 	return tracker
 }
 
 func (c *Collector) End(tracker *Tracker) {
-	if c == nil || tracker == nil || !tracker.ended.CompareAndSwap(false, true) {
+	if c == nil || tracker == nil {
 		return
 	}
 	endedAt := time.Now().UTC()
@@ -245,94 +241,81 @@ func (c *Collector) End(tracker *Tracker) {
 		RemoteAddr: snapshot.RemoteAddr,
 		Username:   snapshot.Username,
 		UUID:       snapshot.UUID,
-		StartedAt:  snapshot.StartedAt,
-		EndedAt:    endedAt,
-		DurationMS: endedAt.Sub(snapshot.StartedAt).Milliseconds(),
-		BytesUp:    snapshot.BytesUp,
-		BytesDown:  snapshot.BytesDown,
+		Outbound:   snapshot.Outbound,
+		Upstream:   snapshot.Upstream,
+		Egress:     snapshot.Egress,
+		DialMS:     snapshot.DialMS,
+		StatusMS:   snapshot.StatusMS, Cached: snapshot.Cached,
+		Kind:        snapshot.Kind,
+		Error:       snapshot.Error,
+		StartedAt:   snapshot.StartedAt,
+		EndedAt:     endedAt,
+		DurationMS:  endedAt.Sub(snapshot.StartedAt).Milliseconds(),
+		BytesUp:     snapshot.BytesUp,
+		BytesDown:   snapshot.BytesDown,
+		PacketsUp:   snapshot.PacketsUp,
+		PacketsDown: snapshot.PacketsDown,
 	}
-	c.totalUpload.Add(record.BytesUp)
-	c.totalDownload.Add(record.BytesDown)
-	c.totalPacketsUp.Add(record.PacketsUp)
-	c.totalPacketsDown.Add(record.PacketsDown)
+	c.fileMu.Lock()
+	defer c.fileMu.Unlock()
 	c.mu.Lock()
-	if current, ok := c.active[record.ID]; ok && current == tracker {
-		delete(c.active, record.ID)
+	if c.active[record.ID] != tracker {
+		c.mu.Unlock()
+		return
 	}
-	c.recent = append(c.recent, record)
-	if len(c.recent) > recentRecordLimit {
-		c.recent = c.recent[len(c.recent)-recentRecordLimit:]
-	}
-	if c.recordFile != nil {
-		if data, err := json.Marshal(record); err == nil {
-			_, _ = c.recordFile.Write(append(data, '\n'))
-		}
-	}
+	// Move active bytes into history atomically with respect to Snapshot.
+	delete(c.active, record.ID)
+	c.history.add(record)
 	c.mu.Unlock()
+	if c.recordFile != nil {
+		c.appendRecord(record)
+	}
 }
 
-func (c *Collector) Snapshot() Snapshot {
+func (c *Collector) Snapshot() Snapshot { return c.SnapshotWithRecords(true) }
+
+// SnapshotWithRecords avoids copying the entire history on every live poll.
+func (c *Collector) SnapshotWithRecords(includeRecent bool) Snapshot {
 	if c == nil {
 		return Snapshot{Timestamp: time.Now().UTC()}
 	}
 	c.mu.RLock()
-	active := make([]ConnectionSnapshot, 0, len(c.active))
-	activeUpload, activeDownload := int64(0), int64(0)
-	activePacketsUp, activePacketsDown := uint64(0), uint64(0)
-	for _, tracker := range c.active {
-		connection := tracker.snapshot()
-		active = append(active, connection)
-		activeUpload += connection.BytesUp
-		activeDownload += connection.BytesDown
-		activePacketsUp += connection.PacketsUp
-		activePacketsDown += connection.PacketsDown
-	}
-	recent := make([]Record, len(c.recent))
-	copy(recent, c.recent)
-	c.mu.RUnlock()
-	return Snapshot{
+	defer c.mu.RUnlock()
+	out := Snapshot{
 		Timestamp:         time.Now().UTC(),
-		ActiveConnections: len(active),
-		TotalConnections:  c.total.Load(),
-		TotalBytesUp:      c.totalUpload.Load() + activeUpload,
-		TotalBytesDown:    c.totalDownload.Load() + activeDownload,
-		TotalPacketsUp:    c.totalPacketsUp.Load() + activePacketsUp,
-		TotalPacketsDown:  c.totalPacketsDown.Load() + activePacketsDown,
-		Active:            active,
-		Recent:            recent,
+		ActiveConnections: len(c.active),
+		TotalConnections:  c.history.total + uint64(len(c.active)),
+		TotalBytesUp:      c.history.upload,
+		TotalBytesDown:    c.history.download,
+		TotalPacketsUp:    c.history.packetsUp,
+		TotalPacketsDown:  c.history.packetsDown,
+		Active:            make([]ConnectionSnapshot, 0, len(c.active)),
+		Recent:            []Record{},
+		RecordError:       c.recordError,
+		RecordWriteErrors: c.recordWriteErrors,
+		InvalidRecords:    c.history.invalid,
 	}
+	if includeRecent {
+		out.Recent = c.history.records(recentRecordLimit)
+	}
+	for _, tracker := range c.active {
+		conn := tracker.snapshot()
+		out.Active = append(out.Active, conn)
+		out.TotalBytesUp += conn.BytesUp
+		out.TotalBytesDown += conn.BytesDown
+		out.TotalPacketsUp += conn.PacketsUp
+		out.TotalPacketsDown += conn.PacketsDown
+	}
+	return out
 }
 
 func (c *Collector) Records(limit int) []Record {
 	if c == nil {
 		return nil
 	}
-	if limit <= 0 || limit > recentRecordLimit {
-		limit = recentRecordLimit
-	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	start := len(c.recent) - limit
-	if start < 0 {
-		start = 0
-	}
-	records := make([]Record, len(c.recent[start:]))
-	copy(records, c.recent[start:])
-	return records
-}
-
-func (c *Collector) Close() error {
-	if c == nil {
-		return nil
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.recordFile == nil {
-		return nil
-	}
-	err := c.recordFile.Close()
-	c.recordFile = nil
-	return err
+	return c.history.records(limit)
 }
 
 func formatSequence(value uint64) string {

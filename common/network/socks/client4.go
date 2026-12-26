@@ -1,6 +1,7 @@
 package socks
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -20,7 +21,7 @@ const (
 	ReplyCode4IdentdReportDifferentUserID byte = 0x5D
 )
 
-func (c *Client) handshake4(r io.Reader, w io.Writer, address string) error {
+func (c *Client) handshake4(ctx context.Context, r io.Reader, w io.Writer, address string) error {
 	host, portString, err := net.SplitHostPort(address)
 	if err != nil {
 		return err
@@ -36,7 +37,7 @@ func (c *Client) handshake4(r io.Reader, w io.Writer, address string) error {
 		if ip.To16() != nil {
 			return fmt.Errorf("socks: IPv6 is not supported in SOCKS verion 4/4a: %v", ip)
 		}
-		ipList, err := net.LookupIP(host)
+		ipList, err := net.DefaultResolver.LookupIP(ctx, "ip4", host)
 		if err != nil {
 			return err
 		}

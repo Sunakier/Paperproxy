@@ -1,14 +1,12 @@
 package socks
 
 import (
-	"encoding/binary"
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
-	"net"
-	"strconv"
 
-	"github.com/layou233/zbproxy/v3/common/rw"
+	ssaddr "github.com/shadowsocks/go-shadowsocks2/socks"
 )
 
 const (
@@ -42,129 +40,70 @@ const (
 )
 
 func (c *Client) handshake5(r io.Reader, w io.Writer, network, address string) error {
-	host, portString, err := net.SplitHostPort(address)
-	if err != nil {
-		return err
-	}
-	port64, err := strconv.ParseUint(portString, 10, 16)
-	if err != nil {
-		return err
-	}
-	port := uint16(port64)
-
-	if len(c.Methods) == 0 {
-		c.Methods = []byte{AuthTypeNotRequired}
-	}
-	_, err = w.Write([]byte{version5, byte(len(c.Methods))})
-	if err != nil {
-		return err
-	}
-	_, err = w.Write(c.Methods)
-	if err != nil {
-		return err
+	target := ParseTarget(address)
+	if target == nil {
+		return errors.New("socks: invalid destination")
 	}
 
-	handshakeResp := make([]byte, 2)
-	_, err = r.Read(handshakeResp)
-	if err != nil {
+	methods := c.Methods
+	if c.Username != "" || c.Password != "" {
+		if len(c.Username) == 0 || len(c.Username) > 255 || len(c.Password) == 0 || len(c.Password) > 255 {
+			return errors.New("socks: username and password require 1 to 255 bytes each")
+		}
+		// An explicitly authenticated connection must not negotiate no-auth.
+		methods = []byte{AuthTypeUsernamePassword}
+	} else if len(methods) == 0 {
+		methods = []byte{AuthTypeNotRequired}
+	}
+	if len(methods) > 255 {
+		return errors.New("socks: too many authentication methods")
+	}
+	if _, err := w.Write(append([]byte{version5, byte(len(methods))}, methods...)); err != nil {
 		return err
 	}
-	if handshakeResp[0] != version5 {
-		return fmt.Errorf("socks: expected server version 5, but got %v", handshakeResp[0])
+	var response [2]byte
+	if _, err := io.ReadFull(r, response[:]); err != nil {
+		return err
 	}
-	switch handshakeResp[1] {
+	if response[0] != version5 || !bytes.Contains(methods, response[1:]) {
+		return errors.New("socks: server refused the offered authentication methods")
+	}
+	switch response[1] {
 	case AuthTypeNotRequired:
 	case AuthTypeUsernamePassword:
-		return errors.New("socks: username/password auth is not implemented yet")
-	case AuthTypeGSSAPI:
-		return errors.New("socks: unsupported SOCKS 5 auth type GSSAPI")
-	case AuthTypeNoAcceptedMethods:
-		return errors.New("socks: server responded no acceptable methods")
+		if c.Username == "" || c.Password == "" {
+			return errors.New("socks: credentials are missing")
+		}
+		// RFC 1929. Do not include the request or credentials in errors.
+		auth := append([]byte{1, byte(len(c.Username))}, c.Username...)
+		auth = append(auth, byte(len(c.Password)))
+		auth = append(auth, c.Password...)
+		if _, err := w.Write(auth); err != nil {
+			return err
+		}
+		if _, err := io.ReadFull(r, response[:]); err != nil {
+			return err
+		}
+		if response[0] != 1 || response[1] != UsernamePasswordStatusSuccess {
+			return errors.New("socks: username/password authentication failed")
+		}
 	default:
-		return fmt.Errorf("socks: unknown auth method: %v", handshakeResp[1])
+		return errors.New("socks: unsupported authentication method")
 	}
 
-	_, err = w.Write([]byte{version5, CommandConnect, 0}) // TODO: Bind & UDPAssociate
-	if err != nil {
+	if _, err := w.Write(append([]byte{version5, CommandConnect, 0}, target...)); err != nil {
 		return err
 	}
-	if ip := net.ParseIP(host); ip != nil {
-		if ipv4 := ip.To4(); ipv4 != nil {
-			_, err = w.Write([]byte{AddressTypeIPv4})
-			if err != nil {
-				return err
-			}
-			_, err = w.Write(ipv4)
-			if err != nil {
-				return err
-			}
-		} else if ipv6 := ip.To16(); ipv6 != nil {
-			_, err = w.Write([]byte{AddressTypeIPv6})
-			if err != nil {
-				return err
-			}
-			_, err = w.Write(ipv6)
-			if err != nil {
-				return err
-			}
-		} else {
-			return fmt.Errorf("socks: unknown IP type: %v", ip)
-		}
-	} else {
-		_, err = w.Write([]byte{AddressTypeDomain, byte(len(host))})
-		if err != nil {
-			return err
-		}
-		_, err = w.Write([]byte(host))
-		if err != nil {
-			return err
-		}
-	}
-	err = binary.Write(w, binary.BigEndian, port)
-	if err != nil {
+	var reply [3]byte
+	if _, err := io.ReadFull(r, reply[:]); err != nil {
 		return err
 	}
-
-	reply := make([]byte, 4)
-	_, err = r.Read(reply)
-	if err != nil {
-		return err
+	if reply[0] != version5 || reply[2] != 0 {
+		return errors.New("socks: invalid CONNECT response")
 	}
-	if reply[0] != version5 {
-		return fmt.Errorf("socks: expected server version 5, but got %v", handshakeResp[0])
+	if reply[1] != ReplyCode5Success {
+		return fmt.Errorf("socks: CONNECT failed with reply code %d", reply[1])
 	}
-	switch reply[1] {
-	case ReplyCode5Success:
-	default:
-		return fmt.Errorf("socks: fail to connect destination through SOCKS 5, reason code: %v", reply[1])
-	}
-	switch reply[3] {
-	case AddressTypeIPv4:
-		ipv4 := make([]byte, 4)
-		_, err = r.Read(ipv4)
-		if err != nil {
-			return err
-		}
-	case AddressTypeDomain:
-		l, err := rw.ReadByte(r)
-		if err != nil {
-			return err
-		}
-		domain := make([]byte, l)
-		_, err = r.Read(domain)
-		if err != nil {
-			return err
-		}
-	case AddressTypeIPv6:
-		ipv6 := make([]byte, 16)
-		_, err = r.Read(ipv6)
-		if err != nil {
-			return err
-		}
-	}
-	_, err = rw.ReadBytes(r, 2)
-	if err != nil {
-		return err
-	}
-	return nil
+	_, err := ssaddr.ReadAddr(r)
+	return err
 }

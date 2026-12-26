@@ -36,7 +36,7 @@ func main() {
 		listenPort = parsedPort
 	}
 	flag.StringVar(&configPath, "config", configPath, "path to the ZBProxy JSON configuration")
-	flag.IntVar(&listenPort, "listen-port", listenPort, "override every TCP service listen port")
+	flag.IntVar(&listenPort, "listen-port", listenPort, "override the listen port of a single legacy service")
 	flag.Parse()
 	if listenPort < 0 || listenPort > 65535 {
 		panic("invalid -listen-port")
@@ -55,6 +55,7 @@ func main() {
 	// go version.CheckUpdate()
 
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	instance, err := zbproxy.NewInstance(ctx, zbproxy.Options{
 		ConfigFilePath:     configPath,
 		DisableReload:      false,
@@ -68,7 +69,15 @@ func main() {
 	var userStore *webui.UserStore
 	var policy access.IPPolicy
 	var policyPath string
-	if webConfig := instance.Config().WebUI; webConfig.Enabled {
+	webConfig := instance.Config().WebUI
+	if token := os.Getenv("ZBPROXY_WEB_TOKEN"); token != "" {
+		webConfig.Enabled = true
+		webConfig.Token = token
+		if err = webConfig.Validate(); err != nil {
+			panic(err)
+		}
+	}
+	if webConfig.Enabled {
 		dataDir := webConfig.EffectiveDataDir()
 		policyPath = filepath.Join(dataDir, "ip-policy.json")
 		policy = webConfig.IPPolicy
@@ -86,7 +95,8 @@ func main() {
 		if err != nil {
 			panic(err)
 		}
-		if configuredUsers := instance.Config().Lists["users"]; configuredUsers != nil {
+		_, userErr := os.Stat(filepath.Join(dataDir, "users.json"))
+		if configuredUsers := instance.Config().Lists["users"]; configuredUsers != nil && errors.Is(userErr, os.ErrNotExist) {
 			configuredNames := make([]string, 0, len(configuredUsers))
 			for name := range configuredUsers {
 				configuredNames = append(configuredNames, name)
@@ -114,11 +124,12 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
-	if webConfig := instance.Config().WebUI; webConfig.Enabled {
+	if webConfig.Enabled {
 		panel, err = webui.NewServer(webui.ServerConfig{
 			Listen:        webConfig.EffectiveListen(),
 			Token:         webConfig.Token,
 			Reload:        instance.Reload,
+			Lines:         instance,
 			ApplyUUIDs:    instance.ApplyManagedUserUUIDs,
 			ApplyUserData: instance.ApplyManagedUserData,
 			IPPolicy:      policy,
@@ -149,7 +160,7 @@ func main() {
 				if panel != nil {
 					_ = panel.Close()
 				}
-				_ = instance.Stats().Close()
+				instance.Close()
 				return
 			}
 		}

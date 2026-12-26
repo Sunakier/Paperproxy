@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/layou233/zbproxy/v3/common/mcprotocol"
+	"github.com/layou233/zbproxy/v3/lines"
 	"net"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/layou233/zbproxy/v3/adapter"
 	"github.com/layou233/zbproxy/v3/common"
@@ -19,6 +22,7 @@ import (
 )
 
 type RouterOptions struct {
+	Lines           *lines.Runtime
 	Config          *config.Router
 	OutboundMap     map[string]adapter.Outbound
 	ListMap         map[string]set.StringSet
@@ -27,6 +31,7 @@ type RouterOptions struct {
 }
 
 type Router struct {
+	lines           *lines.Runtime
 	access          sync.RWMutex
 	ctx             context.Context
 	logger          *log.Logger
@@ -47,6 +52,19 @@ func (r *Router) Initialize(ctx context.Context, logger *log.Logger, options Rou
 	}
 	rules := make([]Rule, 0, len(options.Config.Rules))
 	for i, ruleConfig := range options.Config.Rules {
+		if ruleConfig == nil {
+			return fmt.Errorf("nil rule at index %d", i)
+		}
+		if ruleConfig.Outbound != "" {
+			if _, err := r.findOutboundByName(options.OutboundMap, ruleConfig.Outbound); err != nil {
+				return fmt.Errorf("rule %d: %w", i, err)
+			}
+		}
+		for _, sniff := range ruleConfig.Sniff {
+			if sniff != protocol.SniffTypeAll && sniff != protocol.SniffTypeMinecraft && options.SnifferRegistry[sniff] == nil {
+				return fmt.Errorf("unsupported sniffer %q", sniff)
+			}
+		}
 		rule, err := NewRule(logger, ruleConfig, options.ListMap, options.RuleRegistry)
 		if err != nil {
 			return fmt.Errorf("initialize rule [index=%d]: %w", i, err)
@@ -66,6 +84,7 @@ func (r *Router) Initialize(ctx context.Context, logger *log.Logger, options Rou
 		r.defaultOutbound.PostInitialize(r, r) // this is dangerous since the router is not fully initialized yet
 	}
 	r.ctx = ctx
+	r.lines = options.Lines
 	r.logger = logger
 	r.outboundMap = options.OutboundMap
 	r.listMap = options.ListMap
@@ -128,6 +147,14 @@ func (r *Router) HandleConnection(conn net.Conn, metadata *adapter.Metadata) {
 		}
 	}
 
+	metadata.Line = r.lines.Choose(metadata.ServiceName, metadata.Minecraft == nil || metadata.Minecraft.NextState != mcprotocol.IntentStatus)
+	if choice := metadata.Line; choice != nil {
+		metadata.DestinationHostname, metadata.DestinationPort = choice.Host, choice.Port
+		if metadata.Minecraft != nil {
+			metadata.Minecraft.RewrittenDestination = choice.Host
+			metadata.Minecraft.RewrittenPort = choice.Port
+		}
+	}
 	if injectOutbound, isInject := outbound.(adapter.InjectOutbound); isInject {
 		r.access.RUnlock()
 		err := injectOutbound.InjectConnection(r.ctx, cachedConn, metadata)
@@ -145,9 +172,23 @@ func (r *Router) HandleConnection(conn net.Conn, metadata *adapter.Metadata) {
 		cachedConn.Close()
 		return
 	} else if metadata.DestinationHostname != "" && metadata.DestinationPort > 0 {
-		destinationConn, err := adapter.DialContextWithMetadata(outbound, r.ctx, "tcp",
-			net.JoinHostPort(metadata.DestinationHostname, strconv.FormatUint(uint64(metadata.DestinationPort), 10)),
-			metadata)
+		address := net.JoinHostPort(metadata.DestinationHostname, strconv.FormatUint(uint64(metadata.DestinationPort), 10))
+		egress := ""
+		var destinationConn net.Conn
+		var err error
+		metadata.Stats.SetKind("tcp")
+		start := time.Now()
+		if choice := metadata.Line; choice != nil {
+			address, egress = choice.Address, choice.Egress
+			destinationConn, err = choice.Dialer.DialContext(r.ctx, "tcp", address)
+		} else {
+			if plain, ok := outbound.(*protocol.Plain); ok {
+				egress = plain.Egress()
+			}
+			destinationConn, err = adapter.DialContextWithMetadata(outbound, r.ctx, "tcp", address, metadata)
+		}
+		metadata.Stats.SetRoute(outbound.Name(), address, egress)
+		metadata.Stats.SetDial(time.Since(start), err)
 		if err != nil {
 			r.logger.Warn().Str("id", metadata.ConnectionID).Str("outbound", outbound.Name()).
 				Err(err).Msg("Failed to dial outbound connection")

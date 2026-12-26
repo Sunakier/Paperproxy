@@ -17,7 +17,7 @@ type Outbound struct {
 	Minecraft            *MinecraftService              `json:",omitempty"`
 	SocketOptions        *network.OutboundSocketOptions `json:",omitempty"`
 	ProxyProtocolVersion int8                           `json:",omitempty"`
-	ProxyOptions         proxyOptions                   `json:",omitempty"`
+	ProxyOptions         ProxyOptions                   `json:",omitempty"`
 }
 
 func (o *Outbound) Validate() error {
@@ -26,6 +26,9 @@ func (o *Outbound) Validate() error {
 	}
 	if o.RelayBufferSize < 0 {
 		return fmt.Errorf("outbound %q has a negative RelayBufferSize", o.Name)
+	}
+	if err := network.ValidateProxyOptions(o.ProxyOptions); err != nil {
+		return fmt.Errorf("outbound %q ProxyOptions: %w", o.Name, err)
 	}
 	if o.Minecraft != nil {
 		if err := o.Minecraft.HostnameAccess.validate(o.Name + " Minecraft.HostnameAccess"); err != nil {

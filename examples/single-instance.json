@@ -1,0 +1,41 @@
+{
+    "Log": { "Level": "info" },
+    "WebUI": { "Enabled": false, "Listen": "127.0.0.1:8080", "DataDir": "data" },
+    "Lines": {
+        "egresses": [
+            {
+                "name": "ss-hk",
+                "type": "ss",
+                "address": "ss.example.net:8388",
+                "method": "aes-256-gcm",
+                "password": "replace-with-server-password"
+            },
+            {
+                "name": "local-socks",
+                "type": "socks5",
+                "address": "127.0.0.1:1080"
+            }
+        ],
+        "entries": [
+            {
+                "name": "MC-auto",
+                "listen": 25560,
+                "protocol": "minecraft",
+                "strategy": "fastest",
+                "upstreams": [
+                    { "host": "mc.hypixel.net", "port": 25565, "egress": "ss-hk", "ip": "auto" },
+                    { "host": "mc.hypixel.net", "port": 25565, "egress": "local-socks", "ip": "auto" }
+                ]
+            },
+            {
+                "name": "MC-socks",
+                "listen": 25561,
+                "protocol": "minecraft",
+                "strategy": "first",
+                "upstreams": [
+                    { "host": "mc.hypixel.net", "port": 25565, "egress": "local-socks" }
+                ]
+            }
+        ]
+    }
+}

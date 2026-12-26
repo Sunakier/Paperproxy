@@ -33,6 +33,8 @@ func Sniff(logger *log.Logger, conn bufio.PeekConn, metadata *adapter.Metadata, 
 			if metadata.Minecraft == nil {
 				err = minecraft.SniffClientHandshake(conn, metadata)
 				if err != nil {
+					// Do not route a partially parsed login or status request.
+					metadata.Minecraft = nil
 					logger.Trace().Str("protocol", protocol).Err(err).Msg("Sniff error")
 				}
 			}

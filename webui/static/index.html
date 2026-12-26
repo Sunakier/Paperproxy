@@ -3,124 +3,197 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Paperproxy 管理面板</title>
-  <style>
-    :root { color-scheme: dark; font-family: Inter, system-ui, sans-serif; background: #111827; color: #e5e7eb; }
-    body { max-width: 1180px; margin: 0 auto; padding: 24px; }
-    header, section { background: #1f2937; border: 1px solid #374151; border-radius: 14px; padding: 18px; margin-bottom: 18px; }
-    h1, h2 { margin: 0 0 14px; } h1 { font-size: 24px; } h2 { font-size: 18px; }
-    .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
-    input, textarea, select, button { border: 1px solid #4b5563; border-radius: 8px; padding: 9px 11px; background: #111827; color: #f9fafb; }
-    textarea { flex: 1; min-width: 260px; resize: vertical; }
-    button { cursor: pointer; background: #2563eb; border-color: #2563eb; } button.danger { background: #b91c1c; border-color: #b91c1c; }
-    .cards { display: grid; grid-template-columns: repeat(auto-fit,minmax(180px,1fr)); gap: 10px; }
-    .card { background: #111827; border-radius: 10px; padding: 14px; } .value { font-size: 24px; font-weight: 700; }
-    .muted { color: #9ca3af; font-size: 13px; } .status { min-height: 20px; color: #93c5fd; }
-    canvas { width: 100%; height: 220px; background: #111827; border-radius: 10px; }
-    table { width: 100%; border-collapse: collapse; } th, td { text-align: left; padding: 9px 6px; border-bottom: 1px solid #374151; }
-    @media (max-width: 700px) { body { padding: 12px; } th:nth-child(4), td:nth-child(4) { display: none; } }
-  </style>
+  <meta name="referrer" content="no-referrer">
+  <title>Paperproxy 控制台</title>
+  <link rel="stylesheet" href="/panel.css">
+  <script defer src="/panel.js"></script>
 </head>
 <body>
-  <header>
-    <h1>Paperproxy 管理面板</h1>
-    <div class="row">
-      <input id="token" type="password" placeholder="管理 Token">
-      <button id="connect">连接面板</button>
-      <span id="status" class="status"></span>
-    </div>
-    <p class="muted">Token 只保存在当前浏览器的 localStorage。请优先把 WebUI 监听在内网或反向代理后。</p>
-  </header>
-
-  <section>
-    <h2>实时流量</h2>
-    <div class="cards">
-      <div class="card"><div class="muted">当前连接</div><div id="active" class="value">0</div></div>
-      <div class="card"><div class="muted">累计连接</div><div id="totalConnections" class="value">0</div></div>
-      <div class="card"><div class="muted">上行流量</div><div id="upload" class="value">0 B</div></div>
-      <div class="card"><div class="muted">下行流量</div><div id="download" class="value">0 B</div></div>
-      <div class="card"><div class="muted">上下行包数</div><div id="packets" class="value">0</div></div>
-    </div>
-    <p class="muted">图表显示最近一分钟的活动连接数。</p>
-    <canvas id="chart" width="1100" height="220"></canvas>
-  </section>
-
-  <section>
-    <h2>在线用户</h2>
-    <form id="createUser" class="row">
-      <input id="username" required minlength="3" maxlength="16" pattern="[A-Za-z0-9_]+" placeholder="Minecraft 用户名">
-      <button type="submit">新建用户并生成 UUID</button>
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="mark" viewBox="0 0 32 32">
+      <rect width="32" height="32" rx="9" fill="currentColor"/>
+      <path d="M7 23V11a4 4 0 0 1 4-4h13L12 19v4z" fill="white"/>
+      <path d="M15 21 25 11v5a5 5 0 0 1-5 5z" fill="white" opacity=".65"/>
+    </symbol>
+    <symbol id="exit" viewBox="0 0 24 24"><path d="M10 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5M9 12h12m-5-5 5 5-5 5"/></symbol>
+    <symbol id="reload" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 6.6M20 4v7h-7"/></symbol>
+    <symbol id="add" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  </svg>
+  <main id="login">
+    <form id="loginForm" class="sheet">
+      <h1 class="brand"><svg aria-hidden="true"><use href="#mark"/></svg>Paperproxy</h1>
+      <label>管理令牌<input type="password" id="token" autocomplete="current-password" required placeholder="WebUI.Token"></label>
+      <button class="primary" id="connect">进入控制台</button>
+      <p class="muted">令牌仅保存在当前标签页的会话中。</p>
+      <p role="alert" id="loginError"></p>
     </form>
-    <p id="userStatus" class="status"></p>
-    <table><thead><tr><th>用户名</th><th>UUID</th><th>状态</th><th>更新时间</th><th>操作</th></tr></thead><tbody id="users"></tbody></table>
-  </section>
+    <noscript>请启用 JavaScript 以使用管理面板。</noscript>
+  </main>
 
-  <section>
-    <h2>公网 IP 访问策略</h2>
-    <p class="muted">拒绝的连接会在 Minecraft 握手前关闭，不返回 MOTD。CIDR 示例包括 203.0.113.0/24 和 2001:db8::/32。</p>
-    <div class="row">
-      <label>模式 <select id="ipMode"><option value="">关闭动态策略</option><option value="allow">仅允许匹配项</option><option value="block">阻止匹配项</option></select></label>
-      <label>匹配 <select id="ipMatch"><option value="any">任一条件</option><option value="all">全部列表</option></select></label>
-      <input id="geoDb" placeholder="GeoLite2-Country.mmdb 路径">
-    </div>
-    <div class="row">
-      <textarea id="ipAllow" rows="5" placeholder="允许 IP 或 CIDR，每行一项"></textarea>
-      <textarea id="ipBlock" rows="5" placeholder="阻止 IP 或 CIDR，每行一项"></textarea>
-    </div>
-    <div class="row">
-      <input id="countryAllow" placeholder="允许国家代码，例如 CN,HK">
-      <input id="countryBlock" placeholder="阻止国家代码，例如 US">
-      <button id="saveAccess">保存访问策略</button>
-    </div>
-    <p id="accessStatus" class="status"></p>
-  </section>
+  <div id="app" hidden>
+    <header>
+      <div class="wrap toolbar">
+        <div class="brand"><svg aria-hidden="true"><use href="#mark"/></svg>Paperproxy</div>
+        <nav aria-label="主导航">
+          <button data-page="overview" aria-current="page">运行概览</button>
+          <button data-page="lines">线路与出口</button>
+          <button data-page="diagnostics">线路诊断</button>
+          <button data-page="players">玩家名单</button>
+          <button data-page="access">IP 策略</button>
+        </nav>
+        <span class="badge" id="status" role="status">连接中</span>
+        <button class="plain" id="logout" aria-label="退出控制台" title="退出控制台"><svg class="icon" aria-hidden="true"><use href="#exit"/></svg>退出</button>
+      </div>
+    </header>
 
-  <section>
-    <h2>最近连接记录</h2>
-    <table><thead><tr><th>时间</th><th>来源 IP</th><th>用户名</th><th>服务</th><th>上行</th><th>下行</th><th>包数</th><th>时长</th></tr></thead><tbody id="records"></tbody></table>
-  </section>
+    <main class="wrap">
+      <p id="networkError" role="alert"></p>
+      <section id="overview">
+        <div class="row heading">
+          <h1>运行概览</h1>
+          <span class="muted" id="updated"></span>
+        </div>
+        <p role="alert" id="recordError"></p>
+        <div class="sheet">
+          <dl class="metrics">
+            <div><dt>活动连接</dt><dd id="active">—</dd></div>
+            <div><dt>累计连接</dt><dd id="totalConnections">—</dd></div>
+            <div><dt>累计上传</dt><dd id="upload">—</dd></div>
+            <div><dt>累计下载</dt><dd id="download">—</dd></div>
+          </dl>
+          <div class="row padded">
+            <h2>传输速率</h2>
+            <div class="row legend">
+              <span>上传 <b id="upRate">—</b></span>
+              <span>下载 <b id="downRate">—</b></span>
+            </div>
+            <span class="muted" id="copies"></span>
+          </div>
+          <figure>
+            <canvas id="chart" role="img" aria-label="近一分钟上传和下载速率曲线"></canvas>
+            <figcaption class="muted">近 60 秒 · 速率按累计流量差值估算。复制次数按转发写入统计。</figcaption>
+          </figure>
+        </div>
+        <div class="sheet">
+          <div class="row padded">
+            <div class="segments" id="sessionTabs" role="group" aria-label="连接类型">
+              <button data-list="active" aria-pressed="true">活动连接</button>
+              <button data-list="recent" aria-pressed="false">最近结束</button>
+              <button data-list="summary" aria-pressed="false">线路汇总</button>
+            </div>
+            <input type="search" id="sessionSearch" aria-label="筛选连接" placeholder="玩家、来源 IP、线路或出口">
+          </div>
+          <div id="sessions"></div>
+          <div class="row foot">
+            <span class="muted" id="sessionCount"></span>
+            <div class="row"><button id="previous">上一页</button><button id="next">下一页</button></div>
+          </div>
+        </div>
+      </section>
 
-  <script>
-    const tokenInput = document.getElementById('token');
-    const status = document.getElementById('status');
-    const userStatus = document.getElementById('userStatus');
-    const accessStatus = document.getElementById('accessStatus');
-    const points = [];
-    tokenInput.value = localStorage.getItem('paperproxy-token') || '';
-    const token = () => tokenInput.value.trim();
-    const api = async (path, options = {}) => {
-      options.headers = Object.assign({'Authorization': 'Bearer ' + token(), 'Content-Type': 'application/json'}, options.headers || {});
-      const response = await fetch(path, options);
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(data.error || response.statusText);
-      return data;
-    };
-    const formatBytes = value => {
-      let n = Number(value) || 0, unit = 'B';
-      for (const next of ['KiB','MiB','GiB','TiB']) { if (n < 1024) break; n /= 1024; unit = next; }
-      return n.toFixed(n >= 10 || unit === 'B' ? 0 : 1) + ' ' + unit;
-    };
-    const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-    const renderUsers = users => {
-      document.getElementById('users').innerHTML = users.map(user => `<tr><td>${esc(user.username)}</td><td class="muted">${esc(user.uuid)}</td><td>${user.enabled ? '启用' : '停用'}</td><td>${new Date(user.updatedAt).toLocaleString()}</td><td><button data-id="${esc(user.id)}" data-enabled="${user.enabled}">${user.enabled ? '停用' : '启用'}</button> <button class="danger" data-delete="${esc(user.id)}">删除</button></td></tr>`).join('');
-      document.querySelectorAll('[data-id]').forEach(button => button.onclick = async () => { try { await api('/api/users/' + button.dataset.id, {method:'PATCH', body: JSON.stringify({enabled: button.dataset.enabled !== 'true'})}); await loadUsers(); } catch (e) { userStatus.textContent = e.message; } });
-      document.querySelectorAll('[data-delete]').forEach(button => button.onclick = async () => { if (!confirm('确定删除这个用户吗？')) return; try { await api('/api/users/' + button.dataset.delete, {method:'DELETE'}); await loadUsers(); } catch (e) { userStatus.textContent = e.message; } });
-    };
-    const loadUsers = async () => { const users = await api('/api/users'); renderUsers(users); };
-    const lines = value => value.split(/[\n,]/).map(v => v.trim()).filter(Boolean);
-    const loadAccess = async () => { const policy = await api('/api/access'); document.getElementById('ipMode').value = policy.mode || ''; document.getElementById('ipMatch').value = policy.match || 'any'; document.getElementById('geoDb').value = policy.geoIpDatabase || ''; document.getElementById('ipAllow').value = (policy.allow || []).join('\n'); document.getElementById('ipBlock').value = (policy.block || []).join('\n'); document.getElementById('countryAllow').value = (policy.allowCountries || []).join(','); document.getElementById('countryBlock').value = (policy.blockCountries || []).join(','); };
-    const renderRecords = records => { document.getElementById('records').innerHTML = records.slice().reverse().map(record => `<tr><td>${new Date(record.endedAt).toLocaleString()}</td><td>${esc(record.remoteAddr || '-')}</td><td>${esc(record.username || '-')}</td><td>${esc(record.service)}</td><td>${formatBytes(record.bytesUp)}</td><td>${formatBytes(record.bytesDown)}</td><td>${Number(record.packetsUp || 0) + Number(record.packetsDown || 0)}</td><td>${((Number(record.durationMs || 0)) / 1000).toFixed(1)}s</td></tr>`).join(''); };
-    const drawChart = () => {
-      const canvas = document.getElementById('chart'), context = canvas.getContext('2d'), width = canvas.width, height = canvas.height;
-      context.clearRect(0, 0, width, height); context.strokeStyle = '#374151'; context.beginPath(); context.moveTo(0, height - 20); context.lineTo(width, height - 20); context.stroke();
-      if (points.length < 2) return; const max = Math.max(1, ...points); context.strokeStyle = '#60a5fa'; context.lineWidth = 3; context.beginPath(); points.forEach((point, index) => { const x = index * width / (points.length - 1), y = height - 20 - point / max * (height - 40); index ? context.lineTo(x, y) : context.moveTo(x, y); }); context.stroke();
-    };
-    const renderStats = snapshot => { document.getElementById('active').textContent = snapshot.activeConnections; document.getElementById('totalConnections').textContent = snapshot.totalConnections; document.getElementById('upload').textContent = formatBytes(snapshot.totalBytesUp); document.getElementById('download').textContent = formatBytes(snapshot.totalBytesDown); document.getElementById('packets').textContent = Number(snapshot.totalPacketsUp || 0) + Number(snapshot.totalPacketsDown || 0); points.push(snapshot.activeConnections); if (points.length > 60) points.shift(); drawChart(); renderRecords(snapshot.recent || []); };
-    let stream;
-    const connect = async () => { localStorage.setItem('paperproxy-token', token()); try { await loadUsers(); await loadAccess(); const initial = await api('/api/stats'); renderStats(initial); if (stream) stream.close(); stream = new EventSource('/api/stats/stream?token=' + encodeURIComponent(token())); stream.onmessage = event => renderStats(JSON.parse(event.data)); stream.onerror = () => status.textContent = '实时连接中断，正在重试'; status.textContent = '已连接'; } catch (e) { status.textContent = e.message; } };
-    document.getElementById('connect').onclick = connect;
-    document.getElementById('createUser').onsubmit = async event => { event.preventDefault(); try { const user = await api('/api/users', {method:'POST', body: JSON.stringify({username: document.getElementById('username').value, enabled:true})}); document.getElementById('username').value = ''; userStatus.textContent = `已创建 ${user.username}，UUID ${user.uuid}`; await loadUsers(); } catch (e) { userStatus.textContent = e.message; } };
-    document.getElementById('saveAccess').onclick = async () => { const policy = {mode: document.getElementById('ipMode').value, match: document.getElementById('ipMatch').value, geoIpDatabase: document.getElementById('geoDb').value.trim(), allow: lines(document.getElementById('ipAllow').value), block: lines(document.getElementById('ipBlock').value), allowCountries: lines(document.getElementById('countryAllow').value.toUpperCase()), blockCountries: lines(document.getElementById('countryBlock').value.toUpperCase())}; try { await api('/api/access', {method:'PUT', body: JSON.stringify(policy)}); accessStatus.textContent = '访问策略已保存并立即生效'; } catch (e) { accessStatus.textContent = e.message; } };
-  </script>
+      <section id="lines" hidden>
+        <div class="row heading">
+          <h1>线路与出口</h1>
+          <div class="row">
+            <span class="muted" id="draftState"></span>
+            <button id="reloadLines"><svg class="icon" aria-hidden="true"><use href="#reload"/></svg>重新载入</button>
+            <button id="saveLines" form="lineForm" class="primary" disabled>保存配置</button>
+          </div>
+        </div>
+        <p id="lineError" role="alert"></p>
+        <p id="lineNote" role="status"></p>
+        <form id="lineForm" hidden>
+          <fieldset id="lineFields">
+            <div class="row section-title"><h2>监听入口</h2><button type="button" id="addEntry"><svg class="icon" aria-hidden="true"><use href="#add"/></svg>新增入口</button></div>
+            <div id="entries"></div>
+            <div class="sheet" id="advanced" hidden>
+              <h2>高级配置入口</h2>
+              <p class="muted">这些入口由主配置文件管理，面板仅展示。</p>
+              <div id="unmanaged"></div>
+            </div>
+            <div class="row section-title"><h2>代理出口</h2><button type="button" id="addEgress"><svg class="icon" aria-hidden="true"><use href="#add"/></svg>新增出口</button></div>
+            <div id="egresses"></div>
+          </fieldset>
+        </form>
+      </section>
+
+      <section id="diagnostics" hidden>
+        <div class="row heading"><h1>线路诊断</h1><button id="editLines">编辑线路</button></div>
+        <p role="alert" id="diagError"></p>
+        <div class="sheet padded">
+          <div class="row section-title"><h2>已保存的线路</h2><span class="muted" id="probeTime"></span></div>
+          <div id="probeSummary"></div>
+        </div>
+        <div class="sheet padded">
+          <div class="row actions">
+            <label>入口与上游<select id="target"></select></label>
+            <button id="dns">查询 DNS</button>
+            <button class="primary" id="probe">测试候选 IP</button>
+          </div>
+          <p class="muted" id="diagScope"></p>
+          <p role="status" id="diagNote"></p>
+          <div id="probeResults"></div>
+        </div>
+        <div class="sheet padded">
+          <div class="row actions">
+            <label>MTR 目标<select id="traceIP"></select></label>
+            <button id="mtr">开始 MTR</button>
+          </div>
+          <p class="muted" id="traceScope"></p>
+          <p role="status" id="traceNote"></p>
+          <div id="traceResults"></div>
+        </div>
+      </section>
+
+      <section id="players" hidden>
+        <div class="row heading">
+          <h1>玩家名单</h1>
+          <button id="reloadUsers"><svg class="icon" aria-hidden="true"><use href="#reload"/></svg>刷新名单</button>
+        </div>
+        <div class="sheet">
+          <form id="createUser" class="row actions padded">
+            <label>Minecraft 用户名<input id="username" required minlength="3" maxlength="16" pattern="[A-Za-z0-9_]{3,16}" placeholder="3–16 位字母、数字或下划线"></label>
+            <button class="primary">添加玩家</button>
+          </form>
+          <p class="muted inset">启用后写入 users 名单。请在 Minecraft 入口勾选“只允许名单内已启用的玩家名”，或在高级配置中引用该名单。面板 UUID 仅作本地标识，未验证游戏身份。</p>
+          <p role="status" id="userStatus"></p>
+          <div id="users"></div>
+        </div>
+      </section>
+
+      <section id="access" hidden>
+        <div class="row heading"><h1>IP 访问策略</h1><button id="reloadAccess"><svg class="icon" aria-hidden="true"><use href="#reload"/></svg>重新载入</button></div>
+        <p id="accessError" role="alert"></p>
+        <form id="accessForm" class="sheet" hidden>
+          <fieldset id="accessFields" class="padded">
+            <div class="grid">
+              <label>应用于全部入口<select id="ipMode"><option value="">关闭动态策略</option><option value="allow">仅允许匹配项，排除阻止项</option><option value="block">阻止匹配项</option></select></label>
+              <label>同组 IP 和国家条件<select id="ipMatch"><option value="any">任意一项匹配</option><option value="all">同时匹配</option></select></label>
+            </div>
+            <p class="muted" id="policyHint"></p>
+            <div class="grid" id="policyLists">
+              <div id="allowFields">
+                <label>允许的 IP 或 CIDR<textarea id="ipAllow" rows="5" placeholder="每行一项，例如 203.0.113.0/24"></textarea></label>
+                <label>允许的国家或地区代码<input id="countryAllow" placeholder="CN,HK"></label>
+              </div>
+              <div>
+                <label>阻止的 IP 或 CIDR<textarea id="ipBlock" rows="5" placeholder="每行一项，例如 2001:db8::/32"></textarea></label>
+                <label>阻止的国家或地区代码<input id="countryBlock" placeholder="US"></label>
+              </div>
+              <label class="wide">GeoIP 数据库路径<input id="geoDb" placeholder="/data/GeoLite2-Country.mmdb"></label>
+            </div>
+          </fieldset>
+          <div class="row foot"><span id="accessStatus" role="status"></span><button id="saveAccess" class="primary">保存策略</button></div>
+        </form>
+      </section>
+    </main>
+  </div>
+  <dialog id="confirmation" aria-labelledby="confirmTitle" aria-describedby="confirmBody">
+    <form method="dialog">
+      <h2 id="confirmTitle"></h2>
+      <p id="confirmBody"></p>
+      <div class="row"><button value="cancel" autofocus>取消</button><button value="ok" class="danger" id="confirmAction"></button></div>
+    </form>
+  </dialog>
 </body>
 </html>
