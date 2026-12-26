@@ -344,11 +344,18 @@ func defaultRoot() _Root {
 }
 
 func (r *Root) IsPreset() bool {
-	if r.Lines != nil || len(r.Services) != 1 {
+	if r.Lines != nil || len(r.Services) != 1 || r.Services[0] == nil ||
+		len(r.Outbounds) != 1 || r.Outbounds[0] == nil || r.Outbounds[0].Minecraft == nil {
 		return false
 	}
 	factory := defaultRoot()
 	factory.Services[0].Listen = r.Services[0].Listen
+	// Some installations clear both MOTD fields to pass through upstream
+	// status. Only accept that exact variant, leaving custom routing intact.
+	if mc := r.Outbounds[0].Minecraft; mc.MotdFavicon == "" && mc.MotdDescription == "" {
+		factory.Outbounds[0].Minecraft.MotdFavicon = ""
+		factory.Outbounds[0].Minecraft.MotdDescription = ""
+	}
 	return reflect.DeepEqual(r.Services, factory.Services) && reflect.DeepEqual(r.Outbounds, factory.Outbounds) && reflect.DeepEqual(r.Router, factory.Router)
 }
 
